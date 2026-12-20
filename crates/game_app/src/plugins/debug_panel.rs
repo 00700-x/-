@@ -1,6 +1,8 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPlugin};
 use game_core::boons::graph::BoonRarity;
+use game_core::room::layout::RoomKind;
+use game_core::state::RunFlow;
 
 use crate::plugins::combat_sandbox::{SandboxRes, ViewState};
 
@@ -16,7 +18,17 @@ impl Plugin for DebugPanelPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(EguiPlugin)
             .init_resource::<DebugUiState>()
-            .add_systems(Update, (toggle_debug_keys, draw_boon_draft_overlay, draw_debug_panel));
+            .add_systems(
+                Update,
+                (
+                    toggle_debug_keys,
+                    draw_door_bar,
+                    draw_shop_or_npc_overlay,
+                    draw_boon_draft_overlay,
+                    draw_settlement_overlay,
+                    draw_debug_panel,
+                ),
+            );
     }
 }
 
@@ -30,11 +42,122 @@ fn toggle_debug_keys(
     }
     if keys.just_pressed(KeyCode::F2) {
         if sandbox.0.draft_pending {
-            sandbox.0.draft_pending = false;
-            sandbox.0.draft_options.clear();
+            sandbox.0.close_draft();
         } else {
-            sandbox.0.open_boon_draft();
+            sandbox.0.open_boon_draft(None);
         }
+    }
+}
+
+/// 房门奖励预告快捷栏（清房后显示，可点击或按 1/2/3 或走进北墙门）
+fn draw_door_bar(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
+    if !sandbox.0.doors_unlocked
+        || sandbox.0.state_stack.flow == RunFlow::Settlement
+        || sandbox.0.state_stack.is_combat_paused()
+    {
+        return;
+    }
+
+    let ctx = contexts.ctx_mut();
+    let mut chosen: Option<usize> = None;
+    let mut do_reroll = false;
+
+    egui::Window::new("出口房门预告")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 14.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for d in &sandbox.0.doors {
+                    let text = format!("[{}] {} ({})", d.index + 1, d.reward.label(), d.next_kind.label());
+                    if ui.button(text).clicked() {
+                        chosen = Some(d.index);
+                    }
+                }
+                if sandbox.0.rerolls_left > 0
+                    && sandbox.0.director.depth + 1 < sandbox.0.director.total_rooms
+                    && ui
+                        .button(format!("重随门 ({})", sandbox.0.rerolls_left))
+                        .clicked()
+                {
+                    do_reroll = true;
+                }
+            });
+        });
+
+    if let Some(i) = chosen {
+        let _ = sandbox.0.enter_door(i);
+    } else if do_reroll {
+        sandbox.0.reroll_doors();
+    }
+}
+
+/// 鬼市货摊（商店）与茶棚奇遇（NPC）覆盖面板；支持嵌套 Shop -> BoonDraft -> Shop
+fn draw_shop_or_npc_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
+    if sandbox.0.state_stack.is_combat_paused() {
+        return;
+    }
+
+    let ctx = contexts.ctx_mut();
+    match sandbox.0.state_stack.flow {
+        RunFlow::RoomShop => {
+            let mut buy_idx: Option<usize> = None;
+            egui::Window::new("鬼市货摊 · 香火交易")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 20.0))
+                .default_width(420.0)
+                .show(ctx, |ui| {
+                    ui.label(format!("当前香火钱：{}", sandbox.0.coins));
+                    ui.separator();
+                    for (i, offer) in sandbox.0.shop_offers.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.strong(offer.name);
+                                ui.small(offer.desc);
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let enabled = !offer.sold && sandbox.0.coins >= offer.cost;
+                                let label = if offer.sold {
+                                    "已售罄".into()
+                                } else {
+                                    format!("购买 ({})", offer.cost)
+                                };
+                                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                    buy_idx = Some(i);
+                                }
+                            });
+                        });
+                        ui.separator();
+                    }
+                    ui.small("提示：购买盲盒将嵌套弹出三选一，选完自动回到商店。");
+                });
+            if let Some(i) = buy_idx {
+                sandbox.0.buy_shop_offer(i);
+            }
+        }
+        RunFlow::RoomNpc if !sandbox.0.npc_resolved => {
+            let mut choice: Option<bool> = None;
+            egui::Window::new("忘川茶棚 · 奇遇")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 20.0))
+                .default_width(400.0)
+                .show(ctx, |ui| {
+                    ui.label("茶棚掌柜悄悄递来两样物件：");
+                    ui.add_space(6.0);
+                    if ui.button("领受香火符箓（免费请神三选一）").clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button("饮还魂老茶（回满气血 +40 香火钱）").clicked() {
+                        choice = Some(false);
+                    }
+                });
+            if let Some(take_boon) = choice {
+                sandbox.0.resolve_npc_choice(take_boon);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -103,8 +226,48 @@ fn draw_boon_draft_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
     } else if do_reroll {
         sandbox.0.reroll_draft();
     } else if do_skip {
-        sandbox.0.draft_pending = false;
-        sandbox.0.draft_options.clear();
+        sandbox.0.close_draft();
+    }
+}
+
+fn draw_settlement_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
+    if sandbox.0.state_stack.flow != RunFlow::Settlement {
+        return;
+    }
+
+    let ctx = contexts.ctx_mut();
+    let mut restart = false;
+
+    egui::Window::new(if sandbox.0.settlement_victory {
+        "通关结算 · 鬼市已平"
+    } else {
+        "魂归汤池 · 本局结算"
+    })
+    .collapsible(false)
+    .resizable(false)
+    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+    .default_width(420.0)
+    .show(ctx, |ui| {
+        ui.label(&sandbox.0.settlement_reason);
+        ui.separator();
+        ui.label(format!("到达房间：{}/{}", sandbox.0.director.depth, sandbox.0.director.total_rooms));
+        ui.label(format!("斩杀数：{} | 神敕数：{} | 香火钱：{}", sandbox.0.kills, sandbox.0.boons.owned.len(), sandbox.0.coins));
+        ui.label(format!(
+            "累计局数：{} | 死亡次数：{}",
+            sandbox.0.facts.get_counter("runs_count"),
+            sandbox.0.facts.get_counter("death_count")
+        ));
+        if sandbox.0.facts.has_flag("killed_by_boss_wuchang") {
+            ui.colored_label(egui::Color32::from_rgb(195, 65, 45), "已记录事实：killed_by_boss_wuchang");
+        }
+        ui.add_space(8.0);
+        if ui.button("再来一局（重入鬼市灯街）").clicked() {
+            restart = true;
+        }
+    });
+
+    if restart {
+        sandbox.0.reset();
     }
 }
 
@@ -123,25 +286,34 @@ fn draw_debug_panel(
         .default_width(370.0)
         .default_pos(egui::pos2(880.0, 20.0))
         .show(ctx, |ui| {
-            ui.heading("快捷控制");
+            ui.heading("快捷控制 & 跳房");
             ui.checkbox(&mut sandbox.0.god_mode, "不灭阴籍（锁血）");
             ui.checkbox(&mut sandbox.0.infinite_magick, "真炁不竭");
             ui.checkbox(&mut view.show_hitbox, "显示 Hitbox / 无敌帧 (H)");
 
-            ui.horizontal(|ui| {
-                if ui.button("卦象充盈 (满 Hex)").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("满卦象").clicked() {
                     sandbox.0.player.hex_charge = sandbox.0.player.hex_max_charge;
                 }
-                if ui.button("清空游卒").clicked() {
+                if ui.button("清空敌人").clicked() {
                     sandbox.0.enemies.clear();
                 }
-                if ui.button("请神三选一").clicked() {
-                    sandbox.0.open_boon_draft();
+                if ui.button("跳至商店").clicked() {
+                    let _ = sandbox.0.jump_to_room_kind(RoomKind::Shop);
+                }
+                if ui.button("跳至奇遇").clicked() {
+                    let _ = sandbox.0.jump_to_room_kind(RoomKind::Npc);
+                }
+                if ui.button("跳至精英").clicked() {
+                    let _ = sandbox.0.jump_to_room_kind(RoomKind::Elite);
+                }
+                if ui.button("直达黑白无常").clicked() {
+                    let _ = sandbox.0.jump_to_room_kind(RoomKind::Boss);
                 }
             });
 
             ui.separator();
-            ui.heading("一键降敕（雷部天尊 / 司灶神君）");
+            ui.heading("一键降敕");
             let rarities = [
                 (BoonRarity::Common, "凡品"),
                 (BoonRarity::Rare, "良品"),
@@ -158,7 +330,7 @@ fn draw_debug_panel(
             let mut to_grant: Option<String> = None;
             egui::ScrollArea::vertical()
                 .id_salt("boon_grant_scroll")
-                .max_height(170.0)
+                .max_height(150.0)
                 .show(ui, |ui| {
                     for b in &sandbox.0.catalog {
                         let owned = sandbox.0.boons.has_boon(&b.id);
@@ -176,23 +348,11 @@ fn draw_debug_panel(
                 sandbox.0.grant_boon_by_id(&id, chosen_rarity);
             }
 
-            ui.horizontal(|ui| {
-                if ui.button("清空神敕").clicked() {
-                    sandbox.0.boons.owned.clear();
-                }
-                ui.label(format!(
-                    "已领: {} | 神明: {}/{}",
-                    sandbox.0.boons.owned.len(),
-                    sandbox.0.boons.active_gods().len(),
-                    sandbox.0.boons.max_gods
-                ));
-            });
-
             ui.separator();
             ui.heading("五阶段伤害溯源 Trace");
             egui::ScrollArea::vertical()
                 .id_salt("trace_scroll")
-                .max_height(180.0)
+                .max_height(160.0)
                 .show(ui, |ui| {
                     for (i, entry) in sandbox.0.damage_logs.iter().rev().enumerate() {
                         let header = format!("{:?} -> {:.1}", entry.source, entry.total);
