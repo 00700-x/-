@@ -8,6 +8,7 @@ use game_core::rng::SeededRngSet;
 use game_core::state::{GameStateStack, RunFlow};
 use plugins::combat_sandbox::CombatSandboxPlugin;
 use plugins::debug_panel::DebugPanelPlugin;
+use plugins::ink_shader::InkShaderPlugin;
 use save_store::SavePlugin;
 use vfx_rng::VfxRng;
 
@@ -30,14 +31,14 @@ impl Default for CoreState {
 
 fn setup(mut commands: Commands, core: Res<CoreState>) {
     commands.spawn(Camera2d);
-    info!(flow = ?core.stack.flow, "《幽冥停摆》· 阶段 5 法器器灵与五行神明扩充启动");
+    info!(flow = ?core.stack.flow, "《幽冥停摆》· Route A 四大幽冥域 + 水墨 Shader 启动");
 }
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "《幽冥停摆》 - Stage 5 Weapons, Five Elements & CJK UI".into(),
+                title: "《幽冥停摆》 - Route A Complete & Ink Shader".into(),
                 resolution: (1280.0_f32, 720.0_f32).into(),
                 ..default()
             }),
@@ -47,7 +48,7 @@ fn main() {
         .insert_resource(ClearColor(Color::srgb(0.95, 0.94, 0.91)))
         .init_resource::<CoreState>()
         .init_resource::<VfxRng>()
-        .add_plugins((CombatSandboxPlugin, DebugPanelPlugin, SavePlugin))
+        .add_plugins((CombatSandboxPlugin, DebugPanelPlugin, InkShaderPlugin, SavePlugin))
         .add_systems(Startup, setup)
         .run();
 }

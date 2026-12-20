@@ -70,12 +70,16 @@ fn main() -> Result<()> {
         }
     }
 
-    // 2. 双生态区房间校验
+    // 2. 四大幽冥域（Route A）房间校验
     let mut room_ids = HashSet::new();
     let gm = ghost_market_templates();
     let br = blood_river_templates();
+    let wc = game_core::room::layout::wrongful_city_templates();
+    let sl = game_core::room::layout::senluo_palace_templates();
     validate_rooms("鬼市灯街", &gm, &mut room_ids)?;
     validate_rooms("奈何血河", &br, &mut room_ids)?;
+    validate_rooms("枉死城", &wc, &mut room_ids)?;
+    validate_rooms("森罗大殿", &sl, &mut room_ids)?;
 
     // 3. 对话脚本校验
     let dialogues = default_dialogues();
@@ -105,12 +109,15 @@ fn main() -> Result<()> {
         }
     }
 
+    let total_rooms = gm.len() + br.len() + wc.len() + sl.len();
     println!(
-        "PASS: 校验通过 — 神敕 {} 个 | 房间 {} 张（鬼市灯街 {} + 奈何血河 {}）| 对话 {} 条 | 命格符箓 {} 张",
+        "PASS: 校验通过 — 神敕 {} 个 | 房间 {} 张（鬼市 {} + 血河 {} + 枉死城 {} + 森罗 {}）| 对话 {} 条 | 命格符箓 {} 张",
         boons.len(),
-        gm.len() + br.len(),
+        total_rooms,
         gm.len(),
         br.len(),
+        wc.len(),
+        sl.len(),
         dialogues.len(),
         arcana.len()
     );

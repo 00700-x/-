@@ -726,6 +726,8 @@ fn update_hud(
     clear_color.0 = match sandbox.0.director.biome {
         game_core::room::layout::BiomeId::GhostMarket => Color::srgb(0.95, 0.94, 0.91),
         game_core::room::layout::BiomeId::BloodRiver => Color::srgb(0.86, 0.91, 0.91),
+        game_core::room::layout::BiomeId::WrongfulCity => Color::srgb(0.94, 0.89, 0.85),
+        game_core::room::layout::BiomeId::SenluoPalace => Color::srgb(0.89, 0.87, 0.90),
     };
     let p = &sandbox.0.player;
     if let Ok(mut node) = hp_q.get_single_mut() {
@@ -873,6 +875,8 @@ fn render_sandbox_gizmos(
                 EnemyKind::BlackGuard => Color::srgb(0.06, 0.06, 0.08),
                 EnemyKind::WhiteGuard => PAPER_FLASH,
                 EnemyKind::RiverGod => Color::srgb(0.14, 0.34, 0.38),
+                EnemyKind::ZhongKuiBoss => Color::srgb(0.32, 0.14, 0.12),
+                EnemyKind::YanluoBoss => Color::srgb(0.14, 0.08, 0.16),
             }
         };
         gizmos.circle_2d(e.pos, e.radius, body_color);
@@ -885,6 +889,13 @@ fn render_sandbox_gizmos(
         } else if e.kind == EnemyKind::RiverGod {
             gizmos.circle_2d(e.pos, e.radius - 8.0, SOUL_CYAN);
             gizmos.circle_2d(e.pos, e.radius * 0.4, VERMILION);
+        } else if e.kind == EnemyKind::ZhongKuiBoss {
+            gizmos.circle_2d(e.pos, e.radius - 8.0, KARMA_FIRE);
+            gizmos.circle_2d(e.pos, e.radius * 0.42, THUNDER_GOLD);
+        } else if e.kind == EnemyKind::YanluoBoss {
+            gizmos.circle_2d(e.pos, e.radius - 6.0, THUNDER_GOLD);
+            gizmos.circle_2d(e.pos, e.radius - 12.0, VERMILION);
+            gizmos.circle_2d(e.pos, e.radius * 0.35, PAPER_FLASH);
         }
 
         if let Some(armor) = &e.armor {
@@ -917,6 +928,14 @@ fn render_sandbox_gizmos(
                 EnemyKind::RiverGod => {
                     gizmos.circle_2d(e.pos, e.radius + 26.0, SOUL_CYAN.with_alpha(0.85));
                     gizmos.line_2d(e.pos, e.pos + e.facing * 220.0, VERMILION.with_alpha(0.75));
+                }
+                EnemyKind::ZhongKuiBoss => {
+                    gizmos.circle_2d(e.pos, e.radius + 28.0, KARMA_FIRE.with_alpha(0.90));
+                    gizmos.line_2d(e.pos, e.pos + e.facing * 240.0, THUNDER_GOLD.with_alpha(0.85));
+                }
+                EnemyKind::YanluoBoss => {
+                    gizmos.circle_2d(e.pos, e.radius + 34.0, VERMILION.with_alpha(0.95));
+                    gizmos.circle_2d(e.pos, e.radius + 22.0, THUNDER_GOLD.with_alpha(0.85));
                 }
             }
         }

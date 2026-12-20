@@ -4,11 +4,11 @@ use rand::Rng;
 
 use crate::rng::SeededRngSet;
 use crate::room::layout::{
-    blood_river_templates, ghost_market_templates, BiomeId, DoorReward, ExitDoor, RoomKind,
-    RoomTemplate,
+    blood_river_templates, ghost_market_templates, senluo_palace_templates,
+    wrongful_city_templates, BiomeId, DoorReward, ExitDoor, RoomKind, RoomTemplate,
 };
 
-/// 多生态区（鬼市灯街 / 奈何血河）多门奖励预告与节奏调度器
+/// 多生态区（Route A 下行·闯九幽 4 大区）多门奖励预告与节奏调度器
 pub struct RunDirector {
     pub biome: BiomeId,
     pub templates: Vec<RoomTemplate>,
@@ -25,6 +25,8 @@ pub struct RunDirector {
 impl RunDirector {
     pub const BIOME_1_ROOMS: u32 = 8;
     pub const BIOME_2_ROOMS: u32 = 6;
+    pub const BIOME_3_ROOMS: u32 = 4;
+    pub const BIOME_4_ROOMS: u32 = 3;
 
     pub fn new() -> Self {
         Self {
@@ -50,11 +52,15 @@ impl RunDirector {
         self.templates = match biome {
             BiomeId::GhostMarket => ghost_market_templates(),
             BiomeId::BloodRiver => blood_river_templates(),
+            BiomeId::WrongfulCity => wrongful_city_templates(),
+            BiomeId::SenluoPalace => senluo_palace_templates(),
         };
         self.depth = 1;
         self.total_rooms = match biome {
             BiomeId::GhostMarket => Self::BIOME_1_ROOMS,
             BiomeId::BloodRiver => Self::BIOME_2_ROOMS,
+            BiomeId::WrongfulCity => Self::BIOME_3_ROOMS,
+            BiomeId::SenluoPalace => Self::BIOME_4_ROOMS,
         };
         self.last_template_id.clear();
         self.last_reward = None;
@@ -137,11 +143,17 @@ impl RunDirector {
 
         let mut picked: Vec<(DoorReward, RoomKind)> = Vec::new();
 
-        if next_depth == 4 && !self.visited_elite {
+        let has_elite = self.templates.iter().any(|t| t.kind == RoomKind::Elite);
+        let has_npc = self.templates.iter().any(|t| t.kind == RoomKind::Npc);
+        let has_shop = self.templates.iter().any(|t| t.kind == RoomKind::Shop);
+
+        if next_depth == 4 && has_elite && !self.visited_elite {
             picked.push((DoorReward::BoonThunder, RoomKind::Elite));
-        } else if next_depth == 3 && !self.visited_npc {
+        } else if next_depth == 3 && has_npc && !self.visited_npc {
             picked.push((DoorReward::Npc, RoomKind::Npc));
-        } else if next_depth >= 5 && !self.visited_shop {
+        } else if next_depth >= 5 && has_shop && !self.visited_shop {
+            picked.push((DoorReward::Shop, RoomKind::Shop));
+        } else if next_depth == self.total_rooms - 1 && has_shop && !self.visited_shop {
             picked.push((DoorReward::Shop, RoomKind::Shop));
         }
 

@@ -602,6 +602,16 @@ fn draw_debug_panel(
                         .0
                         .jump_to_biome(game_core::room::layout::BiomeId::BloodRiver, RoomKind::Boss);
                 }
+                if ui.button("钟馗试炼").clicked() {
+                    let _ = sandbox
+                        .0
+                        .jump_to_biome(game_core::room::layout::BiomeId::WrongfulCity, RoomKind::Boss);
+                }
+                if ui.button("阎罗天子").clicked() {
+                    let _ = sandbox
+                        .0
+                        .jump_to_biome(game_core::room::layout::BiomeId::SenluoPalace, RoomKind::Boss);
+                }
             });
 
             ui.separator();
