@@ -48,20 +48,26 @@ fn draw_boon_draft_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
     let mut do_reroll = false;
     let mut do_skip = false;
 
-    egui::Window::new("赐福三选一 (Boon Draft)")
+    egui::Window::new("香火符箓 · 诸神敕令 (Boon Draft)")
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .default_width(540.0)
+        .default_width(560.0)
         .show(ctx, |ui| {
-            ui.label("选择一项水墨赐福强化本局构筑：");
+            ui.label("请神降灵——选择一道神敕借入本局判官笔：");
             ui.add_space(8.0);
 
             for (idx, opt) in sandbox.0.draft_options.iter().enumerate() {
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
                         ui.strong(format!("[{}] {}", opt.rarity.label(), opt.boon.name));
-                        ui.label(format!("({:?} / {:?})", opt.boon.slot, opt.boon.tier));
+                        let god_label = match opt.boon.god.as_str() {
+                            "thunder" => "雷部天尊",
+                            "stove" => "司灶神君",
+                            "duo" => "双重神敕",
+                            _ => &opt.boon.god,
+                        };
+                        ui.label(format!("({god_label} · {:?})", opt.boon.slot));
                     });
                     ui.label(&opt.boon.summary);
                     if let Some(old) = &opt.replaces_existing {
@@ -70,7 +76,7 @@ fn draw_boon_draft_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
                             format!("替换槽位：{old}（自动升阶稀有度）"),
                         );
                     }
-                    if ui.button("选择此赐福").clicked() {
+                    if ui.button("领受此敕").clicked() {
                         picked = Some(idx);
                     }
                 });
@@ -81,7 +87,7 @@ fn draw_boon_draft_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
             ui.horizontal(|ui| {
                 let rerolls = sandbox.0.rerolls_left;
                 if ui
-                    .add_enabled(rerolls > 0, egui::Button::new(format!("重随 ({rerolls})")))
+                    .add_enabled(rerolls > 0, egui::Button::new(format!("起卦重随 ({rerolls})")))
                     .clicked()
                 {
                     do_reroll = true;
@@ -113,29 +119,29 @@ fn draw_debug_panel(
     }
 
     let ctx = contexts.ctx_mut();
-    egui::Window::new("开发者调试台 (F1)")
-        .default_width(360.0)
-        .default_pos(egui::pos2(890.0, 20.0))
+    egui::Window::new("幽冥调试台 (F1)")
+        .default_width(370.0)
+        .default_pos(egui::pos2(880.0, 20.0))
         .show(ctx, |ui| {
             ui.heading("快捷控制");
-            ui.checkbox(&mut sandbox.0.god_mode, "锁血 (God Mode)");
-            ui.checkbox(&mut sandbox.0.infinite_magick, "无限法力");
+            ui.checkbox(&mut sandbox.0.god_mode, "不灭阴籍（锁血）");
+            ui.checkbox(&mut sandbox.0.infinite_magick, "真炁不竭");
             ui.checkbox(&mut view.show_hitbox, "显示 Hitbox / 无敌帧 (H)");
 
             ui.horizontal(|ui| {
-                if ui.button("满 Hex 充能").clicked() {
+                if ui.button("卦象充盈 (满 Hex)").clicked() {
                     sandbox.0.player.hex_charge = sandbox.0.player.hex_max_charge;
                 }
-                if ui.button("清空敌人").clicked() {
+                if ui.button("清空游卒").clicked() {
                     sandbox.0.enemies.clear();
                 }
-                if ui.button("呼出三选一").clicked() {
+                if ui.button("请神三选一").clicked() {
                     sandbox.0.open_boon_draft();
                 }
             });
 
             ui.separator();
-            ui.heading("一键发赐福");
+            ui.heading("一键降敕（雷部天尊 / 司灶神君）");
             let rarities = [
                 (BoonRarity::Common, "凡品"),
                 (BoonRarity::Rare, "良品"),
@@ -152,7 +158,7 @@ fn draw_debug_panel(
             let mut to_grant: Option<String> = None;
             egui::ScrollArea::vertical()
                 .id_salt("boon_grant_scroll")
-                .max_height(150.0)
+                .max_height(170.0)
                 .show(ui, |ui| {
                     for b in &sandbox.0.catalog {
                         let owned = sandbox.0.boons.has_boon(&b.id);
@@ -171,11 +177,11 @@ fn draw_debug_panel(
             }
 
             ui.horizontal(|ui| {
-                if ui.button("清空已获赐福").clicked() {
+                if ui.button("清空神敕").clicked() {
                     sandbox.0.boons.owned.clear();
                 }
                 ui.label(format!(
-                    "已装: {} | 阵营: {}/{}",
+                    "已领: {} | 神明: {}/{}",
                     sandbox.0.boons.owned.len(),
                     sandbox.0.boons.active_gods().len(),
                     sandbox.0.boons.max_gods
@@ -183,18 +189,13 @@ fn draw_debug_panel(
             });
 
             ui.separator();
-            ui.heading("伤害溯源 Trace");
+            ui.heading("五阶段伤害溯源 Trace");
             egui::ScrollArea::vertical()
                 .id_salt("trace_scroll")
                 .max_height(180.0)
                 .show(ui, |ui| {
                     for (i, entry) in sandbox.0.damage_logs.iter().rev().enumerate() {
-                        let header = format!(
-                            "{:?} -> {:.1}{}",
-                            entry.source,
-                            entry.total,
-                            if entry.crit { " (暴击!)" } else { "" }
-                        );
+                        let header = format!("{:?} -> {:.1}", entry.source, entry.total);
                         egui::CollapsingHeader::new(header)
                             .id_salt(("trace", i))
                             .default_open(i == 0)

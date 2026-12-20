@@ -2,19 +2,20 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use game_core::action::ActionKind;
 use game_core::combat::arena::{
-    CombatEvent, CombatSandbox, EnemyAiState, EnemyKind, FrameInput, ARENA_HALF_H, ARENA_HALF_W,
-    FIXED_DT,
+    CombatEvent, CombatSandbox, EnemyAiState, EnemyKind, FrameInput, HitElement, ARENA_HALF_H,
+    ARENA_HALF_W,
 };
 use rand::Rng;
 
 use crate::vfx_rng::VfxRng;
 
-// 水墨配色
+// 《幽冥停摆》国风水墨朱砂配色
 const INK_DEEP: Color = Color::srgb(0.11, 0.11, 0.12);
 const INK_MID: Color = Color::srgb(0.28, 0.27, 0.26);
 const INK_LIGHT: Color = Color::srgba(0.22, 0.22, 0.24, 0.35);
 const VERMILION: Color = Color::srgb(0.76, 0.20, 0.16);
-const GOLD_ARMOR: Color = Color::srgb(0.76, 0.60, 0.26);
+const THUNDER_GOLD: Color = Color::srgb(0.92, 0.72, 0.20);
+const KARMA_FIRE: Color = Color::srgb(0.92, 0.38, 0.12);
 const JADE_MAGICK: Color = Color::srgb(0.22, 0.49, 0.46);
 const PAPER_FLASH: Color = Color::srgb(0.98, 0.97, 0.94);
 
@@ -77,6 +78,23 @@ struct SlashArc {
 }
 
 #[derive(Component)]
+struct LightningBoltVfx {
+    from: Vec2,
+    to: Vec2,
+    life: f32,
+    max_life: f32,
+}
+
+#[derive(Component)]
+struct ShockwaveRing {
+    pos: Vec2,
+    max_radius: f32,
+    life: f32,
+    max_life: f32,
+    color: Color,
+}
+
+#[derive(Component)]
 struct DashAfterimage {
     life: f32,
     max_life: f32,
@@ -110,7 +128,6 @@ impl Plugin for CombatSandboxPlugin {
 }
 
 fn setup_hud(mut commands: Commands) {
-    // 顶部极简水墨状态栏
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -121,7 +138,7 @@ fn setup_hud(mut commands: Commands) {
             ..default()
         })
         .with_children(|parent| {
-            // HP 条
+            // 气血条
             parent
                 .spawn((
                     Node {
@@ -145,7 +162,7 @@ fn setup_hud(mut commands: Commands) {
                     ));
                 });
 
-            // Magick 条
+            // 真炁条
             parent
                 .spawn((
                     Node {
@@ -169,7 +186,7 @@ fn setup_hud(mut commands: Commands) {
                     ));
                 });
 
-            // Hex 充能条
+            // 卦象条（镇山大印）
             parent
                 .spawn((
                     Node {
@@ -179,7 +196,7 @@ fn setup_hud(mut commands: Commands) {
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.11, 0.11, 0.12, 0.10)),
-                    BorderColor(GOLD_ARMOR),
+                    BorderColor(THUNDER_GOLD),
                 ))
                 .with_children(|bar| {
                     bar.spawn((
@@ -189,13 +206,13 @@ fn setup_hud(mut commands: Commands) {
                             height: Val::Percent(100.0),
                             ..default()
                         },
-                        BackgroundColor(GOLD_ARMOR),
+                        BackgroundColor(THUNDER_GOLD),
                     ));
                 });
 
             parent.spawn((
                 HudStatsText,
-                Text::new("Wave 1 | Kills 0"),
+                Text::new("鬼市灯街 · 第 1 波"),
                 TextFont {
                     font_size: 14.0,
                     ..default()
@@ -204,7 +221,6 @@ fn setup_hud(mut commands: Commands) {
             ));
         });
 
-    // 底部操作说明
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -213,10 +229,10 @@ fn setup_hud(mut commands: Commands) {
             ..default()
         },
         Text::new(
-            "WASD Move | LMB/J Attack | RMB/K Special | Q/E Cast | Space/Shift Dash/Sprint | F Hex | F1 Debug | F2 Draft | R Reset | H Hitbox",
+            "WASD Move | LMB/J Judge Brush | RMB/K Ink Blades | Q/E Qimen Cast | Space/Shift Dash/Sprint | F Mountain Seal | F1 Debug | F2 Boons | R Reset | H Hitbox",
         ),
         TextFont {
-            font_size: 12.5,
+            font_size: 12.0,
             ..default()
         },
         TextColor(INK_MID),
@@ -267,7 +283,6 @@ fn step_sandbox(
     mut view: ResMut<ViewState>,
     mut vfx_rng: ResMut<VfxRng>,
 ) {
-    // 赐福三选一覆盖栈激活时冻结战斗模拟
     if sandbox.0.draft_pending {
         return;
     }
@@ -321,7 +336,7 @@ fn step_sandbox(
 
     let events = sandbox.0.tick(frame_input);
 
-    // 闪避残影
+    // 缩地成寸残影
     if let Some(act) = &sandbox.0.player.action {
         if act.kind == ActionKind::Dash && act.frame % 2 == 0 {
             commands.spawn((
@@ -349,14 +364,21 @@ fn handle_combat_event(
         CombatEvent::ActionStarted { kind, pos, dir } => {
             let (radius, color, life, wide) = match kind {
                 ActionKind::Attack1 | ActionKind::Attack2 => (98.0, INK_DEEP, 0.16, false),
-                ActionKind::Attack3 => (128.0, VERMILION, 0.22, true),
-                ActionKind::Special => (135.0, JADE_MAGICK, 0.22, true),
+                ActionKind::Attack3 => (128.0, VERMILION, 0.24, true),
+                ActionKind::Special => (165.0, JADE_MAGICK, 0.20, false),
                 ActionKind::OmegaAttack => (165.0, VERMILION, 0.30, true),
-                ActionKind::OmegaSpecial => (195.0, JADE_MAGICK, 0.34, true),
+                ActionKind::OmegaSpecial => (195.0, VERMILION, 0.34, true),
                 ActionKind::Dash | ActionKind::Cast => return,
             };
             if matches!(kind, ActionKind::OmegaAttack | ActionKind::OmegaSpecial) {
                 view.shake_intensity = view.shake_intensity.max(9.0);
+                commands.spawn(ShockwaveRing {
+                    pos,
+                    max_radius: radius,
+                    life: 0.28,
+                    max_life: 0.28,
+                    color: VERMILION,
+                });
             }
             commands.spawn(SlashArc {
                 pos,
@@ -374,52 +396,76 @@ fn handle_combat_event(
             damage,
             armored,
             heavy,
-            crit,
+            element_tag,
             ..
         } => {
-            view.shake_intensity = view.shake_intensity.max(if heavy { 6.5 } else { 2.8 });
-            spawn_ink_burst(
-                commands,
-                pos,
-                dir,
-                if heavy { 10 } else { 5 },
-                if armored { GOLD_ARMOR } else if crit { VERMILION } else { INK_DEEP },
-                vfx_rng,
-            );
-            let jitter_x: f32 = vfx_rng.0.gen_range(-14.0..14.0);
-            let label = if crit {
-                format!("{:.0}!", damage)
+            view.shake_intensity = view.shake_intensity.max(if heavy { 6.0 } else { 2.5 });
+            let color = if armored {
+                THUNDER_GOLD
             } else {
-                format!("{:.0}", damage)
+                match element_tag {
+                    HitElement::Thunder => THUNDER_GOLD,
+                    HitElement::Fire => KARMA_FIRE,
+                    HitElement::CinnabarSeal => VERMILION,
+                    HitElement::Ink => INK_DEEP,
+                }
             };
+            spawn_ink_burst(commands, pos, dir, if heavy { 9 } else { 4 }, color, vfx_rng);
+            let jitter_x: f32 = vfx_rng.0.gen_range(-14.0..14.0);
             commands.spawn((
                 FloatingText {
                     vel: Vec2::new(jitter_x, 68.0),
                     life: 0.55,
                 },
-                Text2d::new(label),
+                Text2d::new(format!("{:.0}", damage)),
                 TextFont {
-                    font_size: if crit { 25.0 } else if heavy { 22.0 } else { 16.0 },
+                    font_size: if heavy { 22.0 } else { 15.0 },
                     ..default()
                 },
-                TextColor(if armored { GOLD_ARMOR } else if heavy || crit { VERMILION } else { INK_DEEP }),
+                TextColor(color),
                 Transform::from_translation((pos + Vec2::new(0.0, 26.0)).extend(20.0)),
             ));
         }
+        CombatEvent::LightningArc { from, to } => {
+            commands.spawn(LightningBoltVfx {
+                from,
+                to,
+                life: 0.16,
+                max_life: 0.16,
+            });
+        }
+        CombatEvent::FireDetonate { pos, radius } => {
+            view.shake_intensity = view.shake_intensity.max(7.5);
+            spawn_ink_burst(commands, pos, Vec2::ZERO, 16, KARMA_FIRE, vfx_rng);
+            commands.spawn(ShockwaveRing {
+                pos,
+                max_radius: radius,
+                life: 0.25,
+                max_life: 0.25,
+                color: KARMA_FIRE,
+            });
+        }
         CombatEvent::ArmorBreak { pos, .. } => {
             view.shake_intensity = view.shake_intensity.max(12.0);
-            spawn_ink_burst(commands, pos, Vec2::ZERO, 20, GOLD_ARMOR, vfx_rng);
+            spawn_ink_burst(commands, pos, Vec2::ZERO, 22, THUNDER_GOLD, vfx_rng);
+            commands.spawn(ShockwaveRing {
+                pos,
+                max_radius: 120.0,
+                life: 0.30,
+                max_life: 0.30,
+                color: THUNDER_GOLD,
+            });
             commands.spawn((
                 FloatingText {
                     vel: Vec2::new(0.0, 82.0),
                     life: 0.85,
                 },
-                Text2d::new("破甲!"),
+                Text2d::new("BREAK!"),
                 TextFont {
                     font_size: 26.0,
                     ..default()
                 },
-                TextColor(GOLD_ARMOR),
+                TextColor(THUNDER_GOLD),
                 Transform::from_translation((pos + Vec2::new(0.0, 42.0)).extend(25.0)),
             ));
         }
@@ -443,24 +489,43 @@ fn handle_combat_event(
                 Transform::from_translation((pos + Vec2::new(0.0, 30.0)).extend(22.0)),
             ));
         }
-        CombatEvent::CastPlaced { pos, .. } => {
-            spawn_ink_burst(commands, pos, Vec2::ZERO, 12, JADE_MAGICK, vfx_rng);
+        CombatEvent::CastPlaced {
+            pos,
+            is_fire,
+            is_thunder,
+            ..
+        } => {
+            let color = if is_fire {
+                KARMA_FIRE
+            } else if is_thunder {
+                THUNDER_GOLD
+            } else {
+                JADE_MAGICK
+            };
+            spawn_ink_burst(commands, pos, Vec2::ZERO, 12, color, vfx_rng);
         }
-        CombatEvent::HexCast { pos, .. } => {
-            view.shake_intensity = view.shake_intensity.max(14.0);
+        CombatEvent::HexCast { pos, radius } => {
+            view.shake_intensity = view.shake_intensity.max(16.0);
             spawn_ink_burst(commands, pos, Vec2::ZERO, 36, INK_DEEP, vfx_rng);
-            spawn_ink_burst(commands, pos, Vec2::ZERO, 18, GOLD_ARMOR, vfx_rng);
+            spawn_ink_burst(commands, pos, Vec2::ZERO, 22, VERMILION, vfx_rng);
+            commands.spawn(ShockwaveRing {
+                pos,
+                max_radius: radius,
+                life: 0.42,
+                max_life: 0.42,
+                color: VERMILION,
+            });
             commands.spawn((
                 FloatingText {
                     vel: Vec2::new(0.0, 38.0),
                     life: 1.0,
                 },
-                Text2d::new("玄墨归寂!"),
+                Text2d::new("MOUNTAIN SEAL!"),
                 TextFont {
-                    font_size: 32.0,
+                    font_size: 30.0,
                     ..default()
                 },
-                TextColor(INK_DEEP),
+                TextColor(VERMILION),
                 Transform::from_translation((pos + Vec2::new(0.0, 56.0)).extend(32.0)),
             ));
         }
@@ -470,7 +535,7 @@ fn handle_combat_event(
                     vel: Vec2::new(0.0, 22.0),
                     life: 1.1,
                 },
-                Text2d::new(format!("第 {} 波肃清", wave)),
+                Text2d::new(format!("Wave {} Cleared", wave)),
                 TextFont {
                     font_size: 24.0,
                     ..default()
@@ -485,7 +550,7 @@ fn handle_combat_event(
                     vel: Vec2::new(0.0, 22.0),
                     life: 1.2,
                 },
-                Text2d::new(format!("第 {} 波", wave)),
+                Text2d::new(format!("Wave {}", wave)),
                 TextFont {
                     font_size: 28.0,
                     ..default()
@@ -537,6 +602,8 @@ fn update_vfx(
     mut particles: Query<(Entity, &mut InkParticle, &mut Transform, &mut Sprite)>,
     mut texts: Query<(Entity, &mut FloatingText, &mut Transform), Without<InkParticle>>,
     mut slashes: Query<(Entity, &mut SlashArc)>,
+    mut bolts: Query<(Entity, &mut LightningBoltVfx)>,
+    mut rings: Query<(Entity, &mut ShockwaveRing)>,
     mut ghosts: Query<(Entity, &mut DashAfterimage)>,
 ) {
     let dt = time.delta_secs();
@@ -566,6 +633,20 @@ fn update_vfx(
     for (e, mut s) in &mut slashes {
         s.life -= dt;
         if s.life <= 0.0 {
+            commands.entity(e).despawn();
+        }
+    }
+
+    for (e, mut b) in &mut bolts {
+        b.life -= dt;
+        if b.life <= 0.0 {
+            commands.entity(e).despawn();
+        }
+    }
+
+    for (e, mut r) in &mut rings {
+        r.life -= dt;
+        if r.life <= 0.0 {
             commands.entity(e).despawn();
         }
     }
@@ -622,23 +703,22 @@ fn update_hud(
         } else if p.sprinting {
             "Sprint"
         } else if p.charge_time > 0.08 {
-            "Charging Omega"
+            "Charging Seal"
         } else if let Some(act) = &p.action {
             match act.kind {
-                ActionKind::Attack1 => "Attack 1",
-                ActionKind::Attack2 => "Attack 2",
-                ActionKind::Attack3 => "Attack 3",
-                ActionKind::Special => "Special",
-                ActionKind::Cast => "Cast",
+                ActionKind::Attack1 => "Brush 1",
+                ActionKind::Attack2 => "Brush 2",
+                ActionKind::Attack3 => "Ink Cleave",
+                ActionKind::Special => "Ink Blades",
+                ActionKind::Cast => "Qimen Cast",
                 ActionKind::Dash => "Dash (i-frame)",
-                ActionKind::OmegaAttack => "Omega Attack",
-                ActionKind::OmegaSpecial => "Omega Special",
+                ActionKind::OmegaAttack | ActionKind::OmegaSpecial => "Cinnabar Seal",
             }
         } else {
             "Idle"
         };
         let hex_ready = if p.hex_charge >= p.hex_max_charge {
-            " | HEX READY [F]"
+            " | SEAL READY [F]"
         } else {
             ""
         };
@@ -658,9 +738,11 @@ fn render_sandbox_gizmos(
     sandbox: Res<SandboxRes>,
     view: Res<ViewState>,
     slashes: Query<&SlashArc>,
+    bolts: Query<&LightningBoltVfx>,
+    rings: Query<&ShockwaveRing>,
     ghosts: Query<(&DashAfterimage, &Transform)>,
 ) {
-    // 1. 竞技场淡墨宣纸框
+    // 1. 鬼市青石板淡墨边界
     gizmos.rect_2d(
         Isometry2d::IDENTITY,
         Vec2::new(ARENA_HALF_W * 2.0, ARENA_HALF_H * 2.0),
@@ -672,22 +754,42 @@ fn render_sandbox_gizmos(
         INK_LIGHT,
     );
 
-    // 2. 法阵（Cast）
+    // 2. 判官笔第 3 段滞留墨迹
+    for puddle in &sandbox.0.ink_puddles {
+        let a = (puddle.remaining / 4.0).clamp(0.1, 0.45);
+        gizmos.circle_2d(puddle.pos, puddle.radius, INK_DEEP.with_alpha(a));
+        gizmos.circle_2d(puddle.pos, puddle.radius * 0.55, INK_DEEP.with_alpha(a * 0.7));
+    }
+
+    // 3. 火龙行火墙
+    for fp in &sandbox.0.fire_patches {
+        let a = (fp.remaining / 2.2).clamp(0.15, 0.85);
+        gizmos.circle_2d(fp.pos, fp.radius, KARMA_FIRE.with_alpha(a));
+        gizmos.circle_2d(fp.pos, fp.radius * 0.55, THUNDER_GOLD.with_alpha(a * 0.7));
+    }
+
+    // 4. 奇门镇魂阵（根据神敕染色：炼丹炉橙红 / 雷池金 / 基础青玉）
     for z in &sandbox.0.cast_zones {
-        let alpha = (z.remaining / 3.2).clamp(0.15, 0.9);
-        gizmos.circle_2d(z.pos, z.radius, JADE_MAGICK.with_alpha(alpha * 0.85));
+        let alpha = (z.remaining / 3.4).clamp(0.2, 0.9);
+        let col = if z.is_fire {
+            KARMA_FIRE
+        } else if z.is_thunder {
+            THUNDER_GOLD
+        } else {
+            JADE_MAGICK
+        };
+        gizmos.circle_2d(z.pos, z.radius, col.with_alpha(alpha * 0.9));
         gizmos.circle_2d(z.pos, z.radius * 0.72, INK_DEEP.with_alpha(alpha * 0.35));
     }
 
-    // 3. 闪避残影
+    // 5. 缩地成寸残影
     for (g, tx) in &ghosts {
         let alpha = (g.life / g.max_life).clamp(0.0, 1.0) * 0.45;
         gizmos.circle_2d(tx.translation.truncate(), 16.0, VERMILION.with_alpha(alpha));
     }
 
-    // 4. 敌人（含脚底阴影、前摇预警、护甲外框与血/甲条）
+    // 6. 敌人（纸扎游卒 / 铜甲夜叉）+ 状态光环（墨迹 / 感电 / 业火）
     for e in &sandbox.0.enemies {
-        // 阴影
         gizmos.ellipse_2d(
             Vec2::new(e.pos.x, e.pos.y - e.radius * 0.65),
             Vec2::new(e.radius * 0.95, e.radius * 0.38),
@@ -700,34 +802,40 @@ fn render_sandbox_gizmos(
             Color::srgb(0.45, 0.42, 0.38)
         } else {
             match e.kind {
-                EnemyKind::MeleeGrunt => INK_MID,
-                EnemyKind::ArmoredCharger => INK_DEEP,
+                EnemyKind::PaperGrunt => INK_MID,
+                EnemyKind::BronzeYaksha => INK_DEEP,
             }
         };
         gizmos.circle_2d(e.pos, e.radius, body_color);
         gizmos.circle_2d(e.pos, e.radius - 4.0, body_color);
 
-        // 护甲外框
         if let Some(armor) = &e.armor {
             if armor.is_active() {
-                gizmos.circle_2d(e.pos, e.radius + 5.0, GOLD_ARMOR);
-                gizmos.circle_2d(e.pos, e.radius + 7.5, GOLD_ARMOR.with_alpha(0.55));
+                gizmos.circle_2d(e.pos, e.radius + 5.0, THUNDER_GOLD);
+                gizmos.circle_2d(e.pos, e.radius + 7.5, THUNDER_GOLD.with_alpha(0.55));
             }
         }
+        if e.shock_timer > 0.0 {
+            gizmos.circle_2d(e.pos, e.radius + 3.0, THUNDER_GOLD.with_alpha(0.85));
+        }
+        if e.karma_fire_stacks > 0 {
+            gizmos.circle_2d(e.pos, e.radius + 9.0, KARMA_FIRE.with_alpha(0.75));
+        }
+        if e.ink_mark_timer > 0.0 {
+            gizmos.circle_2d(e.pos, e.radius * 0.45, PAPER_FLASH.with_alpha(0.55));
+        }
 
-        // 前摇预警
         if e.ai_state == EnemyAiState::Windup {
             match e.kind {
-                EnemyKind::MeleeGrunt => {
+                EnemyKind::PaperGrunt => {
                     gizmos.circle_2d(e.pos, e.radius + 14.0, VERMILION.with_alpha(0.75));
                 }
-                EnemyKind::ArmoredCharger => {
+                EnemyKind::BronzeYaksha => {
                     gizmos.line_2d(e.pos, e.pos + e.facing * 180.0, VERMILION.with_alpha(0.8));
                 }
             }
         }
 
-        // 简易血条 & 护甲条
         let bar_w = 38.0;
         let hp_y = e.pos.y + e.radius + 13.0;
         let hp_ratio = (e.hp / e.max_hp).clamp(0.0, 1.0);
@@ -748,13 +856,13 @@ fn render_sandbox_gizmos(
                 gizmos.line_2d(
                     Vec2::new(e.pos.x - bar_w * 0.5, ar_y),
                     Vec2::new(e.pos.x - bar_w * 0.5 + bar_w * ar_ratio, ar_y),
-                    GOLD_ARMOR,
+                    THUNDER_GOLD,
                 );
             }
         }
     }
 
-    // 5. 玩家（玄墨执笔/剑客）
+    // 7. 主角（见习司命 · 执判官笔）
     let p = &sandbox.0.player;
     gizmos.ellipse_2d(
         Vec2::new(p.pos.x, p.pos.y - p.radius * 0.65),
@@ -770,19 +878,16 @@ fn render_sandbox_gizmos(
     };
     gizmos.circle_2d(p.pos, p.radius, player_color);
     gizmos.circle_2d(p.pos, p.radius - 4.0, player_color);
-    // 朝向朱砂笔锋
     gizmos.line_2d(
         p.pos + p.facing * 8.0,
-        p.pos + p.facing * (p.radius + 14.0),
+        p.pos + p.facing * (p.radius + 15.0),
         VERMILION,
     );
-    // 蓄力圆环
     if p.charge_time > 0.08 {
         let ratio = (p.charge_time / CombatSandbox::CHARGE_THRESHOLD).clamp(0.0, 1.0);
         let ring_color = if ratio >= 1.0 { VERMILION } else { JADE_MAGICK };
         gizmos.circle_2d(p.pos, p.radius + 8.0 + (1.0 - ratio) * 26.0, ring_color);
     }
-    // Hitbox 调试线框
     if view.show_hitbox {
         gizmos.circle_2d(p.pos, p.radius, Color::srgb(0.1, 0.7, 0.2));
         if p.is_invulnerable() {
@@ -790,12 +895,12 @@ fn render_sandbox_gizmos(
         }
     }
 
-    // 6. 水墨斩击弧光
+    // 8. 挥毫弧光 / 天雷电弧 / 冲击波圆环
     for s in &slashes {
         let ratio = (s.life / s.max_life).clamp(0.0, 1.0);
         let col = s.color.with_alpha(ratio);
         let base = s.dir.to_angle();
-        let spread = if s.wide { 1.6 } else { 0.95 };
+        let spread = if s.wide { 1.6 } else { 0.85 };
         let steps = 10;
         let mut prev = s.pos + Vec2::from_angle(base - spread) * s.radius;
         for i in 1..=steps {
@@ -807,6 +912,17 @@ fn render_sandbox_gizmos(
         }
     }
 
-    // 防止 FIXED_DT 未使用告警
-    let _ = FIXED_DT;
+    for b in &bolts {
+        let ratio = (b.life / b.max_life).clamp(0.0, 1.0);
+        let mid = (b.from + b.to) * 0.5 + Vec2::new(10.0, -8.0);
+        let col = THUNDER_GOLD.with_alpha(ratio);
+        gizmos.line_2d(b.from, mid, col);
+        gizmos.line_2d(mid, b.to, col);
+    }
+
+    for r in &rings {
+        let progress = 1.0 - (r.life / r.max_life).clamp(0.0, 1.0);
+        let rad = r.max_radius * (0.25 + 0.75 * progress);
+        gizmos.circle_2d(r.pos, rad, r.color.with_alpha(1.0 - progress));
+    }
 }

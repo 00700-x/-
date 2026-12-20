@@ -28,14 +28,14 @@ impl Default for CoreState {
 
 fn setup(mut commands: Commands, core: Res<CoreState>) {
     commands.spawn(Camera2d);
-    info!(flow = ?core.stack.flow, "水墨风动作肉鸽 · 阶段 2 赐福构筑与调试台启动");
+    info!(flow = ?core.stack.flow, "《幽冥停摆》· 阶段 2 判官笔与五行神敕沙盒启动");
 }
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Ink Roguelite - Stage 2 Boons & Debug".into(),
+                title: "《幽冥停摆》 - Judge Brush & Five Elements Sandbox".into(),
                 resolution: (1280.0_f32, 720.0_f32).into(),
                 ..default()
             }),

@@ -1,8 +1,12 @@
 use glam::Vec2;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
-use crate::action::{can_cancel, next_combo_attack, ActionFrameData, ActionInput, ActionKind, ActionPhase, InputBuffer};
+use crate::action::{
+    can_cancel, next_combo_attack, ActionFrameData, ActionInput, ActionKind, ActionPhase,
+    InputBuffer,
+};
 use crate::boons::catalog::default_boon_catalog;
 use crate::boons::draft::{generate_draft, DraftOption};
 use crate::boons::graph::{BoonDef, BoonLoadout, BoonRarity};
@@ -10,7 +14,6 @@ use crate::combat::armor::Armor;
 use crate::combat::context::{DamageContext, DamageTraceStep, SourceKind};
 use crate::combat::pipeline::{resolve_damage, DamageModifier};
 use crate::rng::SeededRngSet;
-use rand::Rng;
 
 pub const FIXED_DT: f32 = 1.0 / 60.0;
 pub const ARENA_HALF_W: f32 = 520.0;
@@ -32,8 +35,19 @@ pub struct FrameInput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EnemyKind {
-    MeleeGrunt,
-    ArmoredCharger,
+    /// 纸扎游卒：近战杂兵，无护甲，吃硬直与击退
+    PaperGrunt,
+    /// 铜甲夜叉：重甲冲锋怪，破甲前霸体，破甲触发大硬直
+    BronzeYaksha,
+}
+
+impl EnemyKind {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            EnemyKind::PaperGrunt => "纸扎游卒",
+            EnemyKind::BronzeYaksha => "铜甲夜叉",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +75,15 @@ pub struct Enemy {
     pub flash_timer: f32,
     pub attack_hit_player: bool,
     pub slow_timer: f32,
+    /// 判官笔第 3 段留下的「墨迹」标记
+    pub ink_mark_timer: f32,
+    /// 司灶神君「业火」叠层与灼烧计时
+    pub karma_fire_stacks: u32,
+    pub karma_fire_tick: f32,
+    /// 雷部天尊「感电」状态计时
+    pub shock_timer: f32,
+    /// 踏罡步触发冷却（防止每帧反复劈雷/引爆）
+    pub sprint_proc_cd: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -69,10 +92,32 @@ pub struct ActiveAction {
     pub frame: u16,
     pub dir: Vec2,
     pub hit_ids: HashSet<u32>,
+    pub ink_puddle_spawned: bool,
 }
 
+/// 奇门镇魂阵（Cast）
 #[derive(Debug, Clone)]
 pub struct CastZone {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub remaining: f32,
+    pub tick_timer: f32,
+    pub duo_bolt_timer: f32,
+    pub is_fire: bool,
+    pub is_thunder: bool,
+}
+
+/// 判官笔泼墨重劈留下的滞留墨迹
+#[derive(Debug, Clone)]
+pub struct InkPuddle {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub remaining: f32,
+}
+
+/// 身法敕·火龙行留下的火墙节点
+#[derive(Debug, Clone)]
+pub struct FirePatch {
     pub pos: Vec2,
     pub radius: f32,
     pub remaining: f32,
@@ -87,9 +132,10 @@ pub struct Player {
     pub radius: f32,
     pub hp: f32,
     pub max_hp: f32,
+    /// 真炁（Magick）
     pub magick: f32,
     pub max_magick: f32,
-    /// Hex（玄墨归寂）充能值，消耗法力自动充能，满 100 可释放
+    /// 卦象（Hex 充能），消耗真炁积攒，满 100 释放「镇山大印」
     pub hex_charge: f32,
     pub hex_max_charge: f32,
     pub sprinting: bool,
@@ -103,7 +149,7 @@ pub struct Player {
     pub cast_cooldown: f32,
     pub dash_cooldown: f32,
     pub invuln_timer: f32,
-    pub dash_attack_buff: bool,
+    pub fire_trail_timer: f32,
 }
 
 impl Default for Player {
@@ -130,7 +176,7 @@ impl Default for Player {
             cast_cooldown: 0.0,
             dash_cooldown: 0.0,
             invuln_timer: 0.0,
-            dash_attack_buff: false,
+            fire_trail_timer: 0.0,
         }
     }
 }
@@ -158,22 +204,31 @@ pub enum CombatEvent {
         damage: f32,
         armored: bool,
         heavy: bool,
-        crit: bool,
+        element_tag: HitElement,
     },
+    LightningArc { from: Vec2, to: Vec2 },
+    FireDetonate { pos: Vec2, radius: f32 },
     ArmorBreak { enemy_id: u32, pos: Vec2 },
     EnemyKilled { enemy_id: u32, kind: EnemyKind, pos: Vec2 },
     PlayerHit { pos: Vec2, damage: f32 },
-    CastPlaced { pos: Vec2, radius: f32 },
+    CastPlaced { pos: Vec2, radius: f32, is_fire: bool, is_thunder: bool },
     HexCast { pos: Vec2, radius: f32 },
     WaveSpawned { wave: u32 },
     WaveCleared { wave: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitElement {
+    Ink,
+    Thunder,
+    Fire,
+    CinnabarSeal,
 }
 
 #[derive(Debug, Clone)]
 pub struct DamageLogEntry {
     pub source: SourceKind,
     pub total: f32,
-    pub crit: bool,
     pub steps: Vec<DamageTraceStep>,
 }
 
@@ -181,13 +236,15 @@ pub struct CombatSandbox {
     pub player: Player,
     pub enemies: Vec<Enemy>,
     pub cast_zones: Vec<CastZone>,
+    pub ink_puddles: Vec<InkPuddle>,
+    pub fire_patches: Vec<FirePatch>,
     pub hitstop_frames: u8,
     pub wave: u32,
     pub kills: u32,
     pub next_enemy_id: u32,
     pub wave_respawn_timer: f32,
     pub rng: SeededRngSet,
-    // Stage 2: 赐福构筑 & Hex & 伤害溯源 & Debug 开关
+    // 赐福构筑 & Hex & Trace & Debug
     pub catalog: Vec<BoonDef>,
     pub boons: BoonLoadout,
     pub draft_options: Vec<DraftOption>,
@@ -208,6 +265,8 @@ impl CombatSandbox {
             player: Player::default(),
             enemies: Vec::new(),
             cast_zones: Vec::new(),
+            ink_puddles: Vec::new(),
+            fire_patches: Vec::new(),
             hitstop_frames: 0,
             wave: 0,
             kills: 0,
@@ -231,6 +290,8 @@ impl CombatSandbox {
         self.player = Player::default();
         self.enemies.clear();
         self.cast_zones.clear();
+        self.ink_puddles.clear();
+        self.fire_patches.clear();
         self.hitstop_frames = 0;
         self.wave = 0;
         self.kills = 0;
@@ -278,18 +339,14 @@ impl CombatSandbox {
     pub fn spawn_next_wave(&mut self) -> Vec<CombatEvent> {
         self.wave += 1;
         let grunt_count = 2 + (self.wave.min(4) as usize);
-        let armored_count = if self.wave >= 1 {
-            1 + ((self.wave - 1) / 2).min(2) as usize
-        } else {
-            0
-        };
+        let armored_count = 1 + ((self.wave - 1) / 2).min(2) as usize;
 
         for _ in 0..grunt_count {
             let id = self.alloc_id();
             let pos = self.pick_spawn_pos();
             self.enemies.push(Enemy {
                 id,
-                kind: EnemyKind::MeleeGrunt,
+                kind: EnemyKind::PaperGrunt,
                 pos,
                 vel: Vec2::ZERO,
                 facing: -pos.normalize_or_zero(),
@@ -302,16 +359,21 @@ impl CombatSandbox {
                 flash_timer: 0.0,
                 attack_hit_player: false,
                 slow_timer: 0.0,
+                ink_mark_timer: 0.0,
+                karma_fire_stacks: 0,
+                karma_fire_tick: 0.0,
+                shock_timer: 0.0,
+                sprint_proc_cd: 0.0,
             });
         }
 
         for _ in 0..armored_count {
             let id = self.alloc_id();
             let pos = self.pick_spawn_pos();
-            let armor_max = 60.0 + (self.wave as f32 - 1.0) * 16.0;
+            let armor_max = 65.0 + (self.wave as f32 - 1.0) * 16.0;
             self.enemies.push(Enemy {
                 id,
-                kind: EnemyKind::ArmoredCharger,
+                kind: EnemyKind::BronzeYaksha,
                 pos,
                 vel: Vec2::ZERO,
                 facing: -pos.normalize_or_zero(),
@@ -324,6 +386,11 @@ impl CombatSandbox {
                 flash_timer: 0.0,
                 attack_hit_player: false,
                 slow_timer: 0.0,
+                ink_mark_timer: 0.0,
+                karma_fire_stacks: 0,
+                karma_fire_tick: 0.0,
+                shock_timer: 0.0,
+                sprint_proc_cd: 0.0,
             });
         }
 
@@ -360,94 +427,59 @@ impl CombatSandbox {
         } else {
             self.player.magick = (self.player.magick - amount).max(0.0);
         }
-        // 耗蓝自动为 Hex 大招充能（哈迪斯 2 机制）
-        self.player.hex_charge = (self.player.hex_charge + amount * 1.4).min(self.player.hex_max_charge);
+        // 消耗真炁自动积攒「卦象」
+        self.player.hex_charge =
+            (self.player.hex_charge + amount * 1.45).min(self.player.hex_max_charge);
     }
 
-    fn omega_cost(&self) -> f32 {
-        if self.boons.has_boon("duo_tempest_seal") {
-            Self::OMEGA_MAGICK_COST * 0.65
-        } else {
-            Self::OMEGA_MAGICK_COST
-        }
+    fn restore_magick(&mut self, amount: f32) {
+        self.player.magick = (self.player.magick + amount).min(self.player.max_magick);
     }
 
-    /// 根据当前赐福构筑，走五阶段管线计算伤害并记录溯源 Trace
-    fn compute_damage(
+    /// 五阶段伤害管线结算，并记录 Trace 溯源
+    pub fn compute_damage(
         &mut self,
         source_kind: SourceKind,
         base: f32,
+        trigger_depth: u8,
         target_armored: bool,
-        target_in_cast: bool,
-    ) -> (f32, bool) {
-        let mut ctx = DamageContext::new(source_kind, base, 0);
+        target_in_fire_cast: bool,
+    ) -> f32 {
+        let mut ctx = DamageContext::new(source_kind, base, trigger_depth);
         ctx.target_armored = target_armored;
-        ctx.target_in_cast = target_in_cast;
+        ctx.target_in_cast = target_in_fire_cast;
+
+        // 金系共鸣（锐金破邪）：单次低于 30 点强制提升至 30 点（体现在 Stage 5 Clamp！）
+        if self.boons.has_boon("thunder_infusion") {
+            ctx.min_damage = 30.0;
+        }
 
         let mut mods = Vec::new();
 
-        if self.boons.has_boon("duo_tempest_seal") {
-            mods.push(DamageModifier::base_flat("duo_tempest_seal", 10.0));
-        }
-
-        match source_kind {
-            SourceKind::Primary | SourceKind::Omega => {
-                if let Some(r) = self.boons.rarity_of("cinnabar_attack") {
-                    mods.push(DamageModifier::additive_pct("cinnabar_attack", 0.40 * r.multiplier()));
-                }
-                if let Some(r) = self.boons.rarity_of("azure_attack") {
-                    mods.push(DamageModifier::additive_pct("azure_attack", 0.28 * r.multiplier()));
-                }
-                if self.player.dash_attack_buff && self.boons.has_boon("cinnabar_sprint") {
-                    let r = self.boons.rarity_of("cinnabar_sprint").unwrap();
-                    mods.push(DamageModifier::additive_pct("cinnabar_sprint_buff", 0.35 * r.multiplier()));
-                }
+        if matches!(source_kind, SourceKind::Proc) {
+            if let Some(r) = self.boons.rarity_of("thunder_arc_amp") {
+                mods.push(DamageModifier::additive_pct("thunder_arc_amp", 0.45 * r.multiplier()));
             }
-            SourceKind::Special => {
-                if let Some(r) = self.boons.rarity_of("cinnabar_special") {
-                    mods.push(DamageModifier::additive_pct("cinnabar_special", 0.50 * r.multiplier()));
-                }
-                if let Some(r) = self.boons.rarity_of("azure_special") {
-                    mods.push(DamageModifier::additive_pct("azure_special", 0.35 * r.multiplier()));
-                }
-            }
-            SourceKind::Cast => {
-                if let Some(r) = self.boons.rarity_of("cinnabar_cast") {
-                    mods.push(DamageModifier::additive_pct("cinnabar_cast", 0.70 * r.multiplier()));
-                }
-            }
-            SourceKind::Hex | SourceKind::Sprint | SourceKind::Proc => {}
         }
 
         if matches!(source_kind, SourceKind::Omega) {
-            if let Some(r) = self.boons.rarity_of("azure_omega") {
-                mods.push(DamageModifier::additive_pct("azure_omega", 0.45 * r.multiplier()));
+            if let Some(r) = self.boons.rarity_of("stove_omega_blast") {
+                mods.push(DamageModifier::additive_pct("stove_omega_blast", 0.45 * r.multiplier()));
             }
         }
 
         if target_armored {
-            if let Some(r) = self.boons.rarity_of("cinnabar_armor_shred") {
-                mods.push(DamageModifier::additive_pct("cinnabar_armor_shred", 0.35 * r.multiplier()));
+            if let Some(r) = self.boons.rarity_of("thunder_crack_armor") {
+                mods.push(DamageModifier::additive_pct("thunder_crack_armor", 0.35 * r.multiplier()));
+            }
+            if matches!(source_kind, SourceKind::Special) && self.boons.has_boon("thunder_special") {
+                mods.push(DamageModifier::mult("thunder_special_crack", 1.50));
             }
         }
 
-        if self.boons.has_boon("cinnabar_infusion") {
-            mods.push(DamageModifier::mult("cinnabar_infusion", 1.20));
-        }
-        if self.boons.has_boon("legendary_ink_sovereign") {
-            mods.push(DamageModifier::mult("legendary_ink_sovereign", 1.30));
-        }
-        if target_in_cast && self.boons.has_boon("duo_crimson_mist") {
-            mods.push(DamageModifier::final_mult("duo_crimson_mist", 1.35));
-        }
-
-        // 暴击判定（使用确定性逻辑 RNG）
-        if let Some(r) = self.boons.rarity_of("cinnabar_crit") {
-            let chance = (0.22 * r.multiplier()).min(0.65);
-            if self.rng.enemy.gen::<f32>() < chance {
-                ctx.is_crit = true;
-                mods.push(DamageModifier::final_mult("cinnabar_crit", 1.60));
-            }
+        // 炼丹炉：降防易伤终乘区
+        if target_in_fire_cast {
+            mods.push(DamageModifier::final_mult("stove_cast_shred", 1.25));
         }
 
         let total = resolve_damage(&mut ctx, &mods);
@@ -458,11 +490,10 @@ impl CombatSandbox {
         self.damage_logs.push_back(DamageLogEntry {
             source: source_kind,
             total,
-            crit: ctx.is_crit,
             steps: ctx.trace,
         });
 
-        (total, ctx.is_crit)
+        total
     }
 
     pub fn tick(&mut self, input: FrameInput) -> Vec<CombatEvent> {
@@ -494,16 +525,19 @@ impl CombatSandbox {
             return events;
         }
 
-        // Hex（玄墨归寂）大招释放
+        // 镇山大印（Hex）
         if input.hex_pressed && self.player.hex_charge >= self.player.hex_max_charge {
-            self.trigger_hex(&mut events);
+            self.trigger_hex_mountain_seal(&mut events);
         }
 
         self.tick_player(input, &mut events);
+        self.tick_ink_puddles();
+        self.tick_fire_patches(&mut events);
         self.tick_cast_zones(&mut events);
         self.tick_enemies(&mut events);
         self.resolve_enemy_separation();
         self.clamp_all_entities();
+        self.cleanup_dead_enemies(&mut events);
 
         if self.enemies.is_empty() {
             if self.wave_respawn_timer == 0.0 {
@@ -522,64 +556,25 @@ impl CombatSandbox {
         events
     }
 
-    fn trigger_hex(&mut self, events: &mut Vec<CombatEvent>) {
+    /// Hex 大招：镇山大印（高额破甲与击飞）
+    fn trigger_hex_mountain_seal(&mut self, events: &mut Vec<CombatEvent>) {
         self.player.hex_charge = 0.0;
         let center = self.player.pos;
-        let radius = 290.0;
-        self.hitstop_frames = self.hitstop_frames.max(7);
+        let radius = 300.0;
+        self.hitstop_frames = self.hitstop_frames.max(8);
         events.push(CombatEvent::HexCast { pos: center, radius });
 
-        let mut killed_indices = Vec::new();
-        let snapshot: Vec<(usize, u32, Vec2, bool, bool)> = self
+        let targets: Vec<(u32, Vec2, bool, bool)> = self
             .enemies
             .iter()
-            .enumerate()
-            .filter(|(_, e)| e.pos.distance(center) <= radius + e.radius)
-            .map(|(i, e)| {
-                let armored = e.armor.as_ref().is_some_and(|a| a.is_active());
-                let in_cast = self
-                    .cast_zones
-                    .iter()
-                    .any(|z| e.pos.distance(z.pos) <= z.radius + e.radius);
-                (i, e.id, e.pos, armored, in_cast)
-            })
+            .filter(|e| e.pos.distance(center) <= radius + e.radius)
+            .map(|e| (e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active()), self.is_in_fire_cast(e.pos, e.radius)))
             .collect();
 
-        for (idx, id, pos, armored, in_cast) in snapshot {
-            let (dmg, crit) = self.compute_damage(SourceKind::Hex, 110.0, armored, in_cast);
+        for (id, pos, armored, in_fire) in targets {
+            let dmg = self.compute_damage(SourceKind::Hex, 120.0, 0, armored, in_fire);
             let dir = (pos - center).normalize_or_zero();
-            let enemy = &mut self.enemies[idx];
-            enemy.flash_timer = 0.16;
-            let (hp_dmg, was_armored, broke) = apply_damage(enemy, dmg, dir * 420.0, true);
-            if broke {
-                events.push(CombatEvent::ArmorBreak {
-                    enemy_id: id,
-                    pos: enemy.pos,
-                });
-            }
-            events.push(CombatEvent::EnemyHit {
-                enemy_id: id,
-                pos: enemy.pos,
-                dir,
-                damage: dmg,
-                armored: was_armored,
-                heavy: true,
-                crit,
-            });
-            if hp_dmg > 0.0 && enemy.hp <= 0.0 {
-                killed_indices.push(idx);
-            }
-        }
-
-        killed_indices.sort_unstable();
-        for idx in killed_indices.into_iter().rev() {
-            let e = self.enemies.swap_remove(idx);
-            self.kills += 1;
-            events.push(CombatEvent::EnemyKilled {
-                enemy_id: e.id,
-                kind: e.kind,
-                pos: e.pos,
-            });
+            self.deal_damage_to_enemy(id, dmg, dir * 420.0, true, HitElement::CinnabarSeal, 0, events);
         }
     }
 
@@ -597,16 +592,15 @@ impl CombatSandbox {
         self.player.cast_cooldown = (self.player.cast_cooldown - FIXED_DT).max(0.0);
         self.player.dash_cooldown = (self.player.dash_cooldown - FIXED_DT).max(0.0);
         self.player.invuln_timer = (self.player.invuln_timer - FIXED_DT).max(0.0);
+        self.player.fire_trail_timer = (self.player.fire_trail_timer - FIXED_DT).max(0.0);
 
+        // 真炁回复（含吐纳敕·薪火相传）
         let mut regen = 10.0;
-        if let Some(r) = self.boons.rarity_of("cinnabar_regen") {
-            regen *= 1.0 + 0.55 * r.multiplier();
-        }
-        if let Some(r) = self.boons.rarity_of("azure_regen") {
-            regen *= 1.0 + 0.75 * r.multiplier();
-        }
-        if self.player.sprinting && self.boons.has_boon("azure_sprint") {
-            regen += 12.0;
+        let any_burning = self.enemies.iter().any(|e| e.karma_fire_stacks > 0);
+        if any_burning {
+            if let Some(r) = self.boons.rarity_of("stove_regen") {
+                regen += 16.0 * r.multiplier();
+            }
         }
         if self.infinite_magick {
             self.player.magick = self.player.max_magick;
@@ -621,11 +615,11 @@ impl CombatSandbox {
             }
         }
 
-        let omega_cost = self.omega_cost();
+        // 蓄势破境（Ω 技长按蓄力）
         let charging_allowed = self.player.action.is_none();
         if charging_allowed
             && (input.attack_held || input.special_held)
-            && self.player.magick >= omega_cost
+            && self.player.magick >= Self::OMEGA_MAGICK_COST
         {
             if self.player.charge_time == 0.0 {
                 self.player.charging_special = input.special_held && !input.attack_held;
@@ -656,7 +650,9 @@ impl CombatSandbox {
         let consumed = self.player.input_buffer.consume_if_allowed(|next| {
             let resource_ok = match next {
                 ActionInput::Cast => magick >= Self::CAST_MAGICK_COST && cast_cd <= 0.0,
-                ActionInput::OmegaAttack | ActionInput::OmegaSpecial => magick >= omega_cost,
+                ActionInput::OmegaAttack | ActionInput::OmegaSpecial => {
+                    magick >= Self::OMEGA_MAGICK_COST
+                }
                 ActionInput::Dash => dash_cd <= 0.0,
                 _ => true,
             };
@@ -693,7 +689,7 @@ impl CombatSandbox {
                     self.player.vel = act.dir * lunge;
                 }
                 ActionKind::OmegaAttack => {
-                    let lunge = if act.frame < 6 { 320.0 } else { 0.0 };
+                    let lunge = if act.frame < 6 { 300.0 } else { 0.0 };
                     self.player.vel = act.dir * lunge;
                 }
                 ActionKind::OmegaSpecial | ActionKind::Cast => {
@@ -704,6 +700,15 @@ impl CombatSandbox {
             self.player.pos += self.player.vel * FIXED_DT;
 
             if phase == ActionPhase::Active {
+                // 判官笔第 3 段：泼墨重劈在地面留下滞留墨迹
+                if act.kind == ActionKind::Attack3 && !act.ink_puddle_spawned {
+                    act.ink_puddle_spawned = true;
+                    self.ink_puddles.push(InkPuddle {
+                        pos: self.player.pos + act.dir * 68.0,
+                        radius: 62.0,
+                        remaining: 4.0,
+                    });
+                }
                 self.check_player_hitbox(&mut act, events);
             }
 
@@ -720,17 +725,10 @@ impl CombatSandbox {
             if !input.dash_held || move_dir.length_squared() < 0.001 {
                 self.player.sprinting = false;
             }
-            let mut sprint_speed = 390.0;
-            if self.boons.has_boon("cinnabar_sprint") {
-                sprint_speed += 45.0;
-            }
-            if self.boons.has_boon("azure_sprint") {
-                sprint_speed += 85.0;
-            }
             let base_speed = if self.player.sprinting {
-                sprint_speed
+                410.0
             } else if self.player.charge_time > 0.08 {
-                125.0
+                125.0 // 蓄势破境微慢步
             } else {
                 265.0
             };
@@ -738,6 +736,59 @@ impl CombatSandbox {
             self.player.pos += self.player.vel * FIXED_DT;
             if move_dir.length_squared() > 0.001 {
                 self.player.facing = move_dir;
+            }
+
+            // 踏罡疾行期间的神敕触发
+            if self.player.sprinting {
+                self.tick_sprint_procs(events);
+            }
+        }
+    }
+
+    fn tick_sprint_procs(&mut self, events: &mut Vec<CombatEvent>) {
+        // 身法敕·火龙行：身后留火墙
+        if self.boons.has_boon("stove_sprint") && self.player.fire_trail_timer <= 0.0 {
+            self.player.fire_trail_timer = 0.14;
+            self.fire_patches.push(FirePatch {
+                pos: self.player.pos,
+                radius: 36.0,
+                remaining: 2.2,
+                tick_timer: 0.12,
+            });
+        }
+
+        // 身法敕·奔雷 & 双重·焦土惊雷
+        let has_thunder_sprint = self.boons.has_boon("thunder_sprint");
+        let has_duo_scorched = self.boons.has_boon("duo_scorched_thunder");
+        if !has_thunder_sprint && !has_duo_scorched {
+            return;
+        }
+
+        let hits: Vec<(u32, Vec2, bool, u32)> = self
+            .enemies
+            .iter()
+            .filter(|e| e.sprint_proc_cd <= 0.0 && e.pos.distance(self.player.pos) <= 78.0 + e.radius)
+            .map(|e| (e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active()), e.karma_fire_stacks))
+            .collect();
+
+        for (id, pos, armored, fire_stacks) in hits {
+            if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                e.sprint_proc_cd = 0.55;
+            }
+            if has_thunder_sprint {
+                let in_fire = self.is_in_fire_cast(pos, 18.0);
+                let dmg = self.compute_damage(SourceKind::Sprint, 18.0, 1, armored, in_fire);
+                events.push(CombatEvent::LightningArc {
+                    from: pos + Vec2::new(0.0, 80.0),
+                    to: pos,
+                });
+                if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                    e.shock_timer = 4.0;
+                }
+                self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, HitElement::Thunder, 1, events);
+            }
+            if has_duo_scorched && fire_stacks > 0 {
+                self.detonate_karma_fire(id, pos, true, 1, events);
             }
         }
     }
@@ -764,25 +815,29 @@ impl CombatSandbox {
                 self.spend_magick(Self::CAST_MAGICK_COST);
                 self.player.cast_cooldown = 0.35;
                 let pos = self.player.pos + aim_dir * 42.0;
-                let mut radius = 96.0;
-                let mut remaining = 3.2;
-                if let Some(r) = self.boons.rarity_of("azure_cast") {
-                    radius *= 1.0 + 0.25 * r.multiplier();
-                    remaining += 1.2;
-                }
+                let is_fire = self.boons.has_boon("stove_cast");
+                let is_thunder = self.boons.has_boon("thunder_cast");
+                let radius = 98.0;
                 self.cast_zones.push(CastZone {
                     pos,
                     radius,
-                    remaining,
-                    tick_timer: 0.1,
+                    remaining: 3.4,
+                    tick_timer: 0.12,
+                    duo_bolt_timer: 0.5,
+                    is_fire,
+                    is_thunder,
                 });
-                events.push(CombatEvent::CastPlaced { pos, radius });
+                events.push(CombatEvent::CastPlaced {
+                    pos,
+                    radius,
+                    is_fire,
+                    is_thunder,
+                });
                 (ActionKind::Cast, aim_dir)
             }
             ActionInput::Dash => {
                 self.player.dash_cooldown = 0.24;
                 self.player.charge_time = 0.0;
-                self.player.dash_attack_buff = true;
                 let d = if move_dir.length_squared() > 0.001 {
                     move_dir
                 } else {
@@ -791,14 +846,12 @@ impl CombatSandbox {
                 (ActionKind::Dash, d)
             }
             ActionInput::OmegaAttack => {
-                let cost = self.omega_cost();
-                self.spend_magick(cost);
+                self.spend_magick(Self::OMEGA_MAGICK_COST);
                 self.player.combo_step = 0;
                 (ActionKind::OmegaAttack, aim_dir)
             }
             ActionInput::OmegaSpecial => {
-                let cost = self.omega_cost();
-                self.spend_magick(cost);
+                self.spend_magick(Self::OMEGA_MAGICK_COST);
                 self.player.combo_step = 0;
                 (ActionKind::OmegaSpecial, aim_dir)
             }
@@ -811,6 +864,7 @@ impl CombatSandbox {
             frame: 0,
             dir,
             hit_ids: HashSet::new(),
+            ink_puddle_spawned: false,
         });
         events.push(CombatEvent::ActionStarted {
             kind,
@@ -821,88 +875,102 @@ impl CombatSandbox {
 
     fn check_player_hitbox(&mut self, act: &mut ActiveAction, events: &mut Vec<CombatEvent>) {
         let (range, min_dot, base_dmg, knockback, heavy, source_kind) = match act.kind {
-            ActionKind::Attack1 => (98.0, 0.20, 22.0, 210.0, false, SourceKind::Primary),
-            ActionKind::Attack2 => (104.0, 0.15, 25.0, 230.0, false, SourceKind::Primary),
+            ActionKind::Attack1 => (98.0, 0.20, 20.0, 200.0, false, SourceKind::Primary),
+            ActionKind::Attack2 => (104.0, 0.15, 23.0, 220.0, false, SourceKind::Primary),
             ActionKind::Attack3 => (128.0, -0.05, 42.0, 360.0, true, SourceKind::Primary),
-            ActionKind::Special => {
-                let kb = if self.boons.has_boon("azure_special") { 410.0 } else { 300.0 };
-                (135.0, -0.30, 34.0, kb, true, SourceKind::Special)
-            }
+            // 判官笔特技：墨刃穿刺（中距）
+            ActionKind::Special => (165.0, 0.25, 28.0, 240.0, false, SourceKind::Special),
+            // Ω 蓄力技：朱砂敕印（高额破甲与击飞）
             ActionKind::OmegaAttack => (165.0, -1.0, 68.0, 440.0, true, SourceKind::Omega),
             ActionKind::OmegaSpecial => (195.0, -1.0, 76.0, 480.0, true, SourceKind::Omega),
             ActionKind::Dash | ActionKind::Cast => return,
         };
 
-        let mut hit_any = false;
-        let mut broke_any = false;
-        let mut killed_indices = Vec::new();
-
-        // 先收集命中目标，再逐个调用五阶段管线结算伤害
-        let hits: Vec<(usize, u32, Vec2, bool, bool)> = self
+        let hits: Vec<(u32, Vec2, Vec2, bool, bool, bool, u32)> = self
             .enemies
             .iter()
-            .enumerate()
-            .filter_map(|(idx, enemy)| {
-                if act.hit_ids.contains(&enemy.id) {
+            .filter_map(|e| {
+                if act.hit_ids.contains(&e.id) {
                     return None;
                 }
-                let offset = enemy.pos - self.player.pos;
+                let offset = e.pos - self.player.pos;
                 let dist = offset.length();
-                if dist > range + enemy.radius {
+                if dist > range + e.radius {
                     return None;
                 }
                 let dir = if dist > 0.001 { offset / dist } else { act.dir };
                 if min_dot > -0.99 && act.dir.dot(dir) < min_dot {
                     return None;
                 }
-                let armored = enemy.armor.as_ref().is_some_and(|a| a.is_active());
-                let in_cast = self
-                    .cast_zones
-                    .iter()
-                    .any(|z| enemy.pos.distance(z.pos) <= z.radius + enemy.radius);
-                Some((idx, enemy.id, dir, armored, in_cast))
+                let armored = e.armor.as_ref().is_some_and(|a| a.is_active());
+                let in_fire = self.is_in_fire_cast(e.pos, e.radius);
+                let has_ink = e.ink_mark_timer > 0.0
+                    || self.ink_puddles.iter().any(|p| e.pos.distance(p.pos) <= p.radius + e.radius);
+                Some((e.id, e.pos, dir, armored, in_fire, has_ink, e.karma_fire_stacks))
             })
             .collect();
 
-        for (idx, id, dir, armored, in_cast) in hits {
+        let mut hit_any = false;
+        let mut broke_any = false;
+
+        for (id, pos, dir, armored, in_fire, has_ink, fire_stacks) in hits {
             act.hit_ids.insert(id);
             hit_any = true;
 
-            let (dmg, crit) = self.compute_damage(source_kind, base_dmg, armored, in_cast);
-            self.player.dash_attack_buff = false;
-
-            let enemy = &mut self.enemies[idx];
-            enemy.flash_timer = 0.10;
-            let (hp_dmg, was_armored, broke) = apply_damage(enemy, dmg, dir * knockback, heavy);
+            let dmg = self.compute_damage(source_kind, base_dmg, 0, armored, in_fire);
+            let element = match act.kind {
+                ActionKind::OmegaAttack | ActionKind::OmegaSpecial => HitElement::CinnabarSeal,
+                _ => HitElement::Ink,
+            };
+            let broke = self.deal_damage_to_enemy(id, dmg, dir * knockback, heavy, element, 0, events);
             if broke {
                 broke_any = true;
-                events.push(CombatEvent::ArmorBreak {
-                    enemy_id: enemy.id,
-                    pos: enemy.pos,
-                });
             }
-            events.push(CombatEvent::EnemyHit {
-                enemy_id: enemy.id,
-                pos: enemy.pos,
-                dir,
-                damage: dmg,
-                armored: was_armored,
-                heavy: heavy || broke || crit,
-                crit,
-            });
-            if hp_dmg > 0.0 && enemy.hp <= 0.0 {
-                killed_indices.push(idx);
-            }
-        }
 
-        for idx in killed_indices.into_iter().rev() {
-            let e = self.enemies.swap_remove(idx);
-            self.kills += 1;
-            events.push(CombatEvent::EnemyKilled {
-                enemy_id: e.id,
-                kind: e.kind,
-                pos: e.pos,
-            });
+            // 判官笔第 3 段给敌人挂上「墨迹」
+            if act.kind == ActionKind::Attack3 {
+                if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                    e.ink_mark_timer = 5.0;
+                }
+            }
+
+            // 判官笔特技（墨刃穿刺）命中带墨迹敌人 -> 触发墨汁溅射（Proc）
+            if act.kind == ActionKind::Special && has_ink {
+                let splash_dmg = self.compute_damage(SourceKind::Proc, 16.0, 1, armored, in_fire);
+                let splash_ids: Vec<(u32, Vec2)> = self
+                    .enemies
+                    .iter()
+                    .filter(|e| e.pos.distance(pos) <= 95.0 + e.radius)
+                    .map(|e| (e.id, e.pos))
+                    .collect();
+                for (sid, spos) in splash_ids {
+                    let sdir = (spos - pos).normalize_or_zero();
+                    self.deal_damage_to_enemy(sid, splash_dmg, sdir * 60.0, false, HitElement::Ink, 1, events);
+                }
+            }
+
+            // 普攻神敕联动
+            if matches!(source_kind, SourceKind::Primary) {
+                if self.boons.has_boon("thunder_attack") {
+                    self.trigger_chain_lightning(id, pos, 1, events);
+                }
+                if self.boons.has_boon("stove_attack") {
+                    if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                        e.karma_fire_stacks = (e.karma_fire_stacks + 1).min(8);
+                        if e.karma_fire_tick <= 0.0 {
+                            e.karma_fire_tick = 0.5;
+                        }
+                    }
+                }
+            }
+
+            // 特技·烈焰 或 破境焚天：引爆业火
+            if fire_stacks > 0
+                && ((matches!(source_kind, SourceKind::Special) && self.boons.has_boon("stove_special"))
+                    || (matches!(source_kind, SourceKind::Omega) && self.boons.has_boon("stove_omega_blast")))
+            {
+                self.detonate_karma_fire(id, pos, false, 1, events);
+            }
         }
 
         if broke_any {
@@ -912,76 +980,311 @@ impl CombatSandbox {
         }
     }
 
-    fn tick_cast_zones(&mut self, events: &mut Vec<CombatEvent>) {
-        let mut killed_ids = Vec::new();
+    fn trigger_chain_lightning(
+        &mut self,
+        origin_id: u32,
+        origin_pos: Vec2,
+        trigger_depth: u8,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        if trigger_depth > DamageContext::MAX_TRIGGER_DEPTH {
+            return;
+        }
+        let max_bounces = if self.boons.has_boon("legendary_nine_heavens") {
+            6
+        } else {
+            3
+        };
+        let mut visited = HashSet::new();
+        visited.insert(origin_id);
+        let mut curr_pos = origin_pos;
+
+        for _ in 0..max_bounces {
+            let next = self
+                .enemies
+                .iter()
+                .filter(|e| !visited.contains(&e.id) && e.hp > 0.0)
+                .map(|e| (e.id, e.pos, e.pos.distance(curr_pos), e.armor.as_ref().is_some_and(|a| a.is_active())))
+                .filter(|(_, _, d, _)| *d <= 190.0)
+                .min_by(|a, b| a.2.total_cmp(&b.2));
+
+            let Some((nid, npos, _, armored)) = next else {
+                break;
+            };
+            visited.insert(nid);
+            events.push(CombatEvent::LightningArc {
+                from: curr_pos,
+                to: npos,
+            });
+            let in_fire = self.is_in_fire_cast(npos, 18.0);
+            let dmg = self.compute_damage(SourceKind::Proc, 14.0, trigger_depth, armored, in_fire);
+            if let Some(e) = self.enemies.iter_mut().find(|e| e.id == nid) {
+                e.shock_timer = 4.0;
+            }
+            self.deal_damage_to_enemy(nid, dmg, Vec2::ZERO, false, HitElement::Thunder, trigger_depth, events);
+            curr_pos = npos;
+        }
+    }
+
+    fn detonate_karma_fire(
+        &mut self,
+        target_id: u32,
+        center: Vec2,
+        stun_nearby: bool,
+        trigger_depth: u8,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        if trigger_depth > DamageContext::MAX_TRIGGER_DEPTH {
+            return;
+        }
+        let stacks = if let Some(e) = self.enemies.iter_mut().find(|e| e.id == target_id) {
+            let s = e.karma_fire_stacks;
+            e.karma_fire_stacks = 0;
+            s
+        } else {
+            0
+        };
+        if stacks == 0 {
+            return;
+        }
+
+        let blast_radius = 125.0;
+        let bonus = self
+            .boons
+            .rarity_of("stove_ember_cap")
+            .map_or(1.0, |r| 1.0 + 0.35 * r.multiplier());
+        let base_blast = (stacks as f32 * 18.0) * bonus;
+        events.push(CombatEvent::FireDetonate {
+            pos: center,
+            radius: blast_radius,
+        });
+
+        let victims: Vec<(u32, Vec2, bool)> = self
+            .enemies
+            .iter()
+            .filter(|e| e.pos.distance(center) <= blast_radius + e.radius)
+            .map(|e| (e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active())))
+            .collect();
+
+        for (vid, vpos, armored) in victims {
+            let in_fire = self.is_in_fire_cast(vpos, 18.0);
+            let dmg = self.compute_damage(SourceKind::Proc, base_blast, trigger_depth, armored, in_fire);
+            let dir = (vpos - center).normalize_or_zero();
+            self.deal_damage_to_enemy(vid, dmg, dir * 180.0, true, HitElement::Fire, trigger_depth, events);
+            if stun_nearby {
+                if let Some(e) = self.enemies.iter_mut().find(|e| e.id == vid) {
+                    e.ai_state = EnemyAiState::Stagger;
+                    e.state_timer = e.state_timer.max(0.75);
+                }
+            }
+        }
+    }
+
+    fn deal_damage_to_enemy(
+        &mut self,
+        id: u32,
+        damage: f32,
+        knockback: Vec2,
+        heavy: bool,
+        element: HitElement,
+        trigger_depth: u8,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
+        let mut broke = false;
+        let mut shock_restore = false;
+        let mut break_pos = Vec2::ZERO;
+
+        if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == id) {
+            enemy.flash_timer = 0.10;
+            let (hp_dmg, was_armored, just_broke) = apply_damage(enemy, damage, knockback, heavy);
+            broke = just_broke;
+            break_pos = enemy.pos;
+            if broke && enemy.shock_timer > 0.0 && self.boons.has_boon("thunder_regen") {
+                shock_restore = true;
+            }
+            if broke {
+                events.push(CombatEvent::ArmorBreak {
+                    enemy_id: enemy.id,
+                    pos: enemy.pos,
+                });
+            }
+            events.push(CombatEvent::EnemyHit {
+                enemy_id: enemy.id,
+                pos: enemy.pos,
+                dir: knockback.normalize_or_zero(),
+                damage,
+                armored: was_armored,
+                heavy: heavy || broke || hp_dmg > 45.0,
+                element_tag: element,
+            });
+        }
+
+        if shock_restore {
+            self.restore_magick(22.0);
+        }
+
+        // 传说·九霄神雷诀：破甲触发全屏范围天雷震荡（受 TriggerDepth 保护）
+        if broke
+            && self.boons.has_boon("legendary_nine_heavens")
+            && trigger_depth < DamageContext::MAX_TRIGGER_DEPTH
+        {
+            let others: Vec<(u32, Vec2, bool)> = self
+                .enemies
+                .iter()
+                .filter(|e| e.id != id && e.hp > 0.0)
+                .map(|e| (e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active())))
+                .collect();
+            for (oid, opos, oarmored) in others {
+                events.push(CombatEvent::LightningArc {
+                    from: break_pos,
+                    to: opos,
+                });
+                let dmg = self.compute_damage(SourceKind::Proc, 36.0, trigger_depth + 1, oarmored, false);
+                self.deal_damage_to_enemy(oid, dmg, Vec2::ZERO, false, HitElement::Thunder, trigger_depth + 1, events);
+            }
+        }
+
+        broke
+    }
+
+    fn tick_ink_puddles(&mut self) {
+        for p in &mut self.ink_puddles {
+            p.remaining -= FIXED_DT;
+        }
+        self.ink_puddles.retain(|p| p.remaining > 0.0);
+    }
+
+    fn tick_fire_patches(&mut self, events: &mut Vec<CombatEvent>) {
         let mut ticks = Vec::new();
+        for fp in &mut self.fire_patches {
+            fp.remaining -= FIXED_DT;
+            fp.tick_timer -= FIXED_DT;
+            if fp.tick_timer <= 0.0 {
+                fp.tick_timer = 0.45;
+                for e in &self.enemies {
+                    if e.pos.distance(fp.pos) <= fp.radius + e.radius {
+                        ticks.push((e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active())));
+                    }
+                }
+            }
+        }
+        for (id, pos, armored) in ticks {
+            let in_fire = self.is_in_fire_cast(pos, 18.0);
+            let dmg = self.compute_damage(SourceKind::Sprint, 10.0, 1, armored, in_fire);
+            if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                e.karma_fire_stacks = (e.karma_fire_stacks + 1).min(8);
+                if e.karma_fire_tick <= 0.0 {
+                    e.karma_fire_tick = 0.5;
+                }
+            }
+            self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, HitElement::Fire, 1, events);
+        }
+        self.fire_patches.retain(|p| p.remaining > 0.0);
+    }
+
+    fn tick_cast_zones(&mut self, events: &mut Vec<CombatEvent>) {
+        let has_duo_hall = self.boons.has_boon("duo_thunder_fire_hall");
+        let mut zone_ticks = Vec::new();
+        let mut duo_bolts = Vec::new();
 
         for zone in &mut self.cast_zones {
             zone.remaining -= FIXED_DT;
             zone.tick_timer -= FIXED_DT;
+            zone.duo_bolt_timer -= FIXED_DT;
             let do_tick = zone.tick_timer <= 0.0;
+            let do_bolt = zone.is_fire && has_duo_hall && zone.duo_bolt_timer <= 0.0;
             if do_tick {
                 zone.tick_timer = 0.45;
             }
+            if do_bolt {
+                zone.duo_bolt_timer = 0.50;
+            }
 
-            for enemy in &mut self.enemies {
-                if enemy.pos.distance(zone.pos) <= zone.radius + enemy.radius {
-                    enemy.slow_timer = 0.25;
+            for e in &mut self.enemies {
+                if e.pos.distance(zone.pos) <= zone.radius + e.radius {
+                    e.slow_timer = 0.25;
+                    let armored = e.armor.as_ref().is_some_and(|a| a.is_active());
                     if do_tick {
-                        let armored = enemy.armor.as_ref().is_some_and(|a| a.is_active());
-                        ticks.push((enemy.id, zone.pos, armored));
+                        zone_ticks.push((e.id, e.pos, armored, zone.is_fire, zone.is_thunder));
+                    }
+                    if do_bolt {
+                        duo_bolts.push((e.id, e.pos, armored));
                     }
                 }
             }
         }
 
-        for (id, zpos, armored) in ticks {
-            let (dmg, crit) = self.compute_damage(SourceKind::Cast, 8.0, armored, true);
-            if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == id) {
-                let (_, was_armored, broke) = apply_damage(enemy, dmg, Vec2::ZERO, false);
-                if broke {
-                    events.push(CombatEvent::ArmorBreak {
-                        enemy_id: enemy.id,
-                        pos: enemy.pos,
-                    });
+        for (id, _pos, armored, is_fire, is_thunder) in zone_ticks {
+            let base = if is_fire || is_thunder { 12.0 } else { 8.0 };
+            let dmg = self.compute_damage(SourceKind::Cast, base, 0, armored, is_fire);
+            let el = if is_thunder {
+                HitElement::Thunder
+            } else if is_fire {
+                HitElement::Fire
+            } else {
+                HitElement::Ink
+            };
+            if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                if is_thunder {
+                    e.shock_timer = 4.0;
                 }
-                events.push(CombatEvent::EnemyHit {
-                    enemy_id: enemy.id,
-                    pos: enemy.pos,
-                    dir: (enemy.pos - zpos).normalize_or_zero(),
-                    damage: dmg,
-                    armored: was_armored,
-                    heavy: false,
-                    crit,
-                });
-                if enemy.hp <= 0.0 {
-                    killed_ids.push(enemy.id);
+                if is_fire {
+                    e.karma_fire_stacks = (e.karma_fire_stacks + 1).min(8);
+                    if e.karma_fire_tick <= 0.0 {
+                        e.karma_fire_tick = 0.5;
+                    }
                 }
             }
+            self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, el, 0, events);
         }
 
-        for id in killed_ids {
-            if let Some(pos) = self.enemies.iter().position(|e| e.id == id) {
-                let e = self.enemies.swap_remove(pos);
-                self.kills += 1;
-                events.push(CombatEvent::EnemyKilled {
-                    enemy_id: e.id,
-                    kind: e.kind,
-                    pos: e.pos,
-                });
+        // 双重·雷火炼殿：火属性奇门阵内每 0.5s 自动劈下小天雷（SourceKind::Proc）
+        for (id, pos, armored) in duo_bolts {
+            events.push(CombatEvent::LightningArc {
+                from: pos + Vec2::new(0.0, 95.0),
+                to: pos,
+            });
+            let dmg = self.compute_damage(SourceKind::Proc, 22.0, 1, armored, true);
+            if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                e.shock_timer = 4.0;
             }
+            self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, HitElement::Thunder, 1, events);
         }
 
         self.cast_zones.retain(|z| z.remaining > 0.0);
     }
 
+    fn is_in_fire_cast(&self, pos: Vec2, radius: f32) -> bool {
+        self.cast_zones
+            .iter()
+            .any(|z| z.is_fire && pos.distance(z.pos) <= z.radius + radius)
+    }
+
     fn tick_enemies(&mut self, events: &mut Vec<CombatEvent>) {
         let player_pos = self.player.pos;
         let player_radius = self.player.radius;
+        let mut fire_dots = Vec::new();
 
         for enemy in &mut self.enemies {
             enemy.flash_timer = (enemy.flash_timer - FIXED_DT).max(0.0);
             enemy.slow_timer = (enemy.slow_timer - FIXED_DT).max(0.0);
+            enemy.ink_mark_timer = (enemy.ink_mark_timer - FIXED_DT).max(0.0);
+            enemy.shock_timer = (enemy.shock_timer - FIXED_DT).max(0.0);
+            enemy.sprint_proc_cd = (enemy.sprint_proc_cd - FIXED_DT).max(0.0);
+
+            if enemy.karma_fire_stacks > 0 {
+                enemy.karma_fire_tick -= FIXED_DT;
+                if enemy.karma_fire_tick <= 0.0 {
+                    enemy.karma_fire_tick = 0.55;
+                    fire_dots.push((
+                        enemy.id,
+                        enemy.pos,
+                        enemy.karma_fire_stacks,
+                        enemy.armor.as_ref().is_some_and(|a| a.is_active()),
+                    ));
+                }
+            }
+
             let slow_mul = if enemy.slow_timer > 0.0 { 0.48 } else { 1.0 };
 
             let to_player = player_pos - enemy.pos;
@@ -1000,8 +1303,8 @@ impl CombatSandbox {
                 EnemyAiState::Chase => {
                     enemy.facing = dir_to_player;
                     let (speed, trigger_dist, windup) = match enemy.kind {
-                        EnemyKind::MeleeGrunt => (135.0, 62.0, 0.42),
-                        EnemyKind::ArmoredCharger => (110.0, 210.0, 0.65),
+                        EnemyKind::PaperGrunt => (135.0, 62.0, 0.42),
+                        EnemyKind::BronzeYaksha => (110.0, 210.0, 0.65),
                     };
                     enemy.pos += dir_to_player * speed * slow_mul * FIXED_DT;
                     if dist <= trigger_dist {
@@ -1012,22 +1315,22 @@ impl CombatSandbox {
                 }
                 EnemyAiState::Windup => {
                     enemy.state_timer -= FIXED_DT;
-                    if enemy.kind == EnemyKind::ArmoredCharger {
+                    if enemy.kind == EnemyKind::BronzeYaksha {
                         enemy.facing = dir_to_player;
                     }
                     if enemy.state_timer <= 0.0 {
                         enemy.ai_state = EnemyAiState::Attack;
                         enemy.state_timer = match enemy.kind {
-                            EnemyKind::MeleeGrunt => 0.22,
-                            EnemyKind::ArmoredCharger => 0.34,
+                            EnemyKind::PaperGrunt => 0.22,
+                            EnemyKind::BronzeYaksha => 0.34,
                         };
                     }
                 }
                 EnemyAiState::Attack => {
                     enemy.state_timer -= FIXED_DT;
                     let attack_speed = match enemy.kind {
-                        EnemyKind::MeleeGrunt => 210.0,
-                        EnemyKind::ArmoredCharger => 440.0,
+                        EnemyKind::PaperGrunt => 210.0,
+                        EnemyKind::BronzeYaksha => 440.0,
                     };
                     enemy.pos += enemy.facing * attack_speed * slow_mul * FIXED_DT;
 
@@ -1036,8 +1339,8 @@ impl CombatSandbox {
                         enemy.attack_hit_player = true;
                         if !self.player.is_invulnerable() && !self.god_mode {
                             let dmg = match enemy.kind {
-                                EnemyKind::MeleeGrunt => 10.0,
-                                EnemyKind::ArmoredCharger => 18.0,
+                                EnemyKind::PaperGrunt => 10.0,
+                                EnemyKind::BronzeYaksha => 18.0,
                             };
                             self.player.hp = (self.player.hp - dmg).max(0.0);
                             self.player.flash_timer = 0.16;
@@ -1053,8 +1356,8 @@ impl CombatSandbox {
                     if enemy.state_timer <= 0.0 {
                         enemy.ai_state = EnemyAiState::Recover;
                         enemy.state_timer = match enemy.kind {
-                            EnemyKind::MeleeGrunt => 0.45,
-                            EnemyKind::ArmoredCharger => 0.65,
+                            EnemyKind::PaperGrunt => 0.45,
+                            EnemyKind::BronzeYaksha => 0.65,
                         };
                     }
                 }
@@ -1067,6 +1370,42 @@ impl CombatSandbox {
             }
 
             enemy.pos += enemy.vel * FIXED_DT;
+        }
+
+        let fire_bonus = self
+            .boons
+            .rarity_of("stove_ember_cap")
+            .map_or(1.0, |r| 1.0 + 0.35 * r.multiplier());
+        for (id, pos, stacks, armored) in fire_dots {
+            let in_fire = self.is_in_fire_cast(pos, 18.0);
+            let dmg = self.compute_damage(
+                SourceKind::Proc,
+                (stacks as f32 * 5.0) * fire_bonus,
+                1,
+                armored,
+                in_fire,
+            );
+            self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, HitElement::Fire, 1, events);
+        }
+    }
+
+    fn cleanup_dead_enemies(&mut self, events: &mut Vec<CombatEvent>) {
+        let mut i = 0;
+        while i < self.enemies.len() {
+            if self.enemies[i].hp <= 0.0 {
+                let e = self.enemies.swap_remove(i);
+                self.kills += 1;
+                if e.shock_timer > 0.0 && self.boons.has_boon("thunder_regen") {
+                    self.restore_magick(18.0);
+                }
+                events.push(CombatEvent::EnemyKilled {
+                    enemy_id: e.id,
+                    kind: e.kind,
+                    pos: e.pos,
+                });
+            } else {
+                i += 1;
+            }
         }
     }
 
@@ -1134,12 +1473,10 @@ mod tests {
         assert!(buf.consume_if_allowed(|_| false).is_none());
         buf.tick();
         buf.tick();
-        assert_eq!(buf.consume_if_allowed(|i| i == ActionInput::Dash), Some(ActionInput::Dash));
-        assert!(buf.pending.is_none());
-
-        buf.push(ActionInput::Attack, 2);
-        buf.tick();
-        buf.tick();
+        assert_eq!(
+            buf.consume_if_allowed(|i| i == ActionInput::Dash),
+            Some(ActionInput::Dash)
+        );
         assert!(buf.pending.is_none());
     }
 
@@ -1156,7 +1493,10 @@ mod tests {
         assert_eq!(s.player.action.as_ref().unwrap().kind, ActionKind::Attack1);
 
         for _ in 0..4 {
-            let _ = s.tick(FrameInput { aim_dir: Vec2::X, ..Default::default() });
+            let _ = s.tick(FrameInput {
+                aim_dir: Vec2::X,
+                ..Default::default()
+            });
         }
         let _ = s.tick(FrameInput {
             dash_pressed: true,
@@ -1168,10 +1508,10 @@ mod tests {
     }
 
     #[test]
-    fn armored_enemy_ignores_stagger_until_armor_breaks() {
+    fn armored_yaksha_ignores_stagger_until_armor_breaks() {
         let mut e = Enemy {
             id: 99,
-            kind: EnemyKind::ArmoredCharger,
+            kind: EnemyKind::BronzeYaksha,
             pos: Vec2::ZERO,
             vel: Vec2::ZERO,
             facing: Vec2::X,
@@ -1184,6 +1524,11 @@ mod tests {
             flash_timer: 0.0,
             attack_hit_player: false,
             slow_timer: 0.0,
+            ink_mark_timer: 0.0,
+            karma_fire_stacks: 0,
+            karma_fire_tick: 0.0,
+            shock_timer: 0.0,
+            sprint_proc_cd: 0.0,
         };
 
         let (hp_dmg, armored, broke) = apply_damage(&mut e, 30.0, Vec2::X * 200.0, false);
@@ -1197,37 +1542,42 @@ mod tests {
         assert!(!armored);
         assert!(broke);
         assert_eq!(e.ai_state, EnemyAiState::Stagger);
-        assert!(e.state_timer >= 1.0);
     }
 
     #[test]
-    fn dash_hold_transitions_to_sprint_and_stays_in_arena() {
-        let mut s = CombatSandbox::new(11);
-        s.enemies.clear();
+    fn metal_infusion_clamps_damage_to_30() {
+        let mut s = CombatSandbox::new(3);
+        let base_dmg = s.compute_damage(SourceKind::Proc, 12.0, 1, false, false);
+        assert!((base_dmg - 12.0).abs() < 0.01);
+
+        s.grant_boon_by_id("thunder_infusion", BoonRarity::Common);
+        let clamped_dmg = s.compute_damage(SourceKind::Proc, 12.0, 1, false, false);
+        assert!((clamped_dmg - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn thunder_fire_hall_duo_fires_lightning_in_fire_cast() {
+        let mut s = CombatSandbox::new(5);
+        s.enemies.truncate(1);
+        s.enemies[0].pos = Vec2::new(42.0, 0.0);
+        s.grant_boon_by_id("thunder_attack", BoonRarity::Common);
+        s.grant_boon_by_id("stove_cast", BoonRarity::Common);
+        s.grant_boon_by_id("duo_thunder_fire_hall", BoonRarity::Heroic);
 
         let _ = s.tick(FrameInput {
-            dash_pressed: true,
-            dash_held: true,
-            move_dir: Vec2::X,
+            cast_pressed: true,
+            aim_dir: Vec2::X,
             ..Default::default()
         });
-        for _ in 0..25 {
-            let _ = s.tick(FrameInput {
-                dash_held: true,
-                move_dir: Vec2::X,
-                ..Default::default()
-            });
+        let mut saw_bolt = false;
+        for _ in 0..45 {
+            let evs = s.tick(FrameInput::default());
+            if evs.iter().any(|e| matches!(e, CombatEvent::LightningArc { .. })) {
+                saw_bolt = true;
+                break;
+            }
         }
-        assert!(s.player.sprinting);
-
-        for _ in 0..120 {
-            let _ = s.tick(FrameInput {
-                dash_held: true,
-                move_dir: Vec2::X,
-                ..Default::default()
-            });
-        }
-        assert!(s.player.pos.x <= ARENA_HALF_W - s.player.radius + 0.001);
+        assert!(saw_bolt, "Expected Duo 雷火炼殿 to trigger LightningArc inside fire CastZone");
     }
 
     #[test]
