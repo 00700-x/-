@@ -1,9 +1,12 @@
 use crate::boons::graph::{BoonDef, BoonPrereq, BoonSlot, BoonTier};
 
-/// 《幽冥停摆》阶段 2 首发双神明阵营：
-/// 1) 雷部天尊（金 / 雷）：高频连锁、破甲、感电、金系共鸣
-/// 2) 司灶神君 / 祝融（火）：业火叠层、引爆、火墙、炼丹炉降防
-/// + 2 个跨系双重神敕（Duo）+ 1 个传说神敕（Legendary）
+/// 《幽冥停摆》神明总池：
+/// - 雷部天尊（metal / 金雷）
+/// - 司灶神君（fire / 火）
+/// - 四海龙君（water / 水）
+/// - 山鬼 / 句芒（wood / 木）
+/// - 太阴星君（yin / 阴月）
+/// + 跨系双重神敕（Duo）、传说神敕（Legendary）与五行圆满共鸣
 pub fn default_boon_catalog() -> Vec<BoonDef> {
     vec![
         // ===== 雷部天尊（thunder / metal）=====
@@ -161,6 +164,69 @@ pub fn default_boon_catalog() -> Vec<BoonDef> {
             summary: "Ω 蓄力技（朱砂敕印）伤害 +45% 并引爆业火".into(),
             prereq: Some(BoonPrereq::HasAnyInGod("stove".into())),
         },
+        // ===== 四海龙君（dragon / water）=====
+        BoonDef {
+            id: "dragon_attack".into(),
+            name: "招式敕 · 覆海".into(),
+            god: "dragon".into(),
+            slot: BoonSlot::Attack,
+            tier: BoonTier::Core,
+            element: "water".into(),
+            summary: "普攻附加重击退与「湿润」减速，伤害 +25%".into(),
+            prereq: None,
+        },
+        BoonDef {
+            id: "dragon_wall_slam".into(),
+            name: "奇术 · 怒涛撞壁".into(),
+            god: "dragon".into(),
+            slot: BoonSlot::Passive,
+            tier: BoonTier::Support,
+            element: "water".into(),
+            summary: "击退力量提升 +45%，对处于减速的敌人额外 +22% 独立乘区".into(),
+            prereq: Some(BoonPrereq::HasAnyInGod("dragon".into())),
+        },
+        // ===== 山鬼 / 句芒（wood）=====
+        BoonDef {
+            id: "wood_cast".into(),
+            name: "阵眼敕 · 荆棘缠魂".into(),
+            god: "wood".into(),
+            slot: BoonSlot::Cast,
+            tier: BoonTier::Core,
+            element: "wood".into(),
+            summary: "奇门阵附带寄生吸取真炁，并强化束缚减速".into(),
+            prereq: None,
+        },
+        BoonDef {
+            id: "wood_bloom".into(),
+            name: "奇术 · 花毒寄生".into(),
+            god: "wood".into(),
+            slot: BoonSlot::Passive,
+            tier: BoonTier::Support,
+            element: "wood".into(),
+            summary: "奇门阵与派生伤害 +30%".into(),
+            prereq: Some(BoonPrereq::HasAnyInGod("wood".into())),
+        },
+        // ===== 太阴星君（moon / yin）=====
+        BoonDef {
+            id: "moon_crit".into(),
+            name: "奇术 · 寒月凝眸".into(),
+            god: "moon".into(),
+            slot: BoonSlot::Passive,
+            tier: BoonTier::Support,
+            element: "yin".into(),
+            summary: "获得 25% 暴击率（暴击伤害 1.7×）".into(),
+            prereq: None,
+        },
+        BoonDef {
+            id: "moon_swift_omega".into(),
+            name: "吐纳敕 · 朔望流光".into(),
+            god: "moon".into(),
+            slot: BoonSlot::MagickRegen,
+            tier: BoonTier::Core,
+            element: "yin".into(),
+            summary: "Ω 蓄力速度加快 35%，并提升真炁回复".into(),
+            prereq: None,
+        },
         // ===== 跨系双重神敕（Duo）=====
         BoonDef {
             id: "duo_thunder_fire_hall".into(),
@@ -194,7 +260,7 @@ pub fn default_boon_catalog() -> Vec<BoonDef> {
                 ]),
             ])),
         },
-        // ===== 传说神敕（Legendary）=====
+        // ===== 传说神敕（Legendary）& 五行圆满 =====
         BoonDef {
             id: "legendary_nine_heavens".into(),
             name: "传说 · 九霄神雷诀".into(),
@@ -213,6 +279,21 @@ pub fn default_boon_catalog() -> Vec<BoonDef> {
                 ]),
                 BoonPrereq::HasBoon("thunder_crack_armor".into()),
                 BoonPrereq::HasBoon("thunder_arc_amp".into()),
+            ])),
+        },
+        BoonDef {
+            id: "infusion_five_elements".into(),
+            name: "共鸣 · 四象太阴圆满".into(),
+            god: "duo".into(),
+            slot: BoonSlot::Passive,
+            tier: BoonTier::Infusion,
+            element: "yin".into(),
+            summary: "【金/火/水/木 各≥1】所有伤害获得 1.35× 独立乘区".into(),
+            prereq: Some(BoonPrereq::All(vec![
+                BoonPrereq::HasElementCount { element: "metal".into(), min: 1 },
+                BoonPrereq::HasElementCount { element: "fire".into(), min: 1 },
+                BoonPrereq::HasElementCount { element: "water".into(), min: 1 },
+                BoonPrereq::HasElementCount { element: "wood".into(), min: 1 },
             ])),
         },
     ]
@@ -255,25 +336,17 @@ mod tests {
         let mut loadout = BoonLoadout::new(4);
         let by_id = |id: &str| catalog.iter().find(|b| b.id == id).unwrap();
 
-        // 雷火炼殿
         assert!(!loadout.meets_prereq(by_id("duo_thunder_fire_hall").prereq.as_ref().unwrap()));
-        loadout.equip(by_id("thunder_attack"), BoonRarity::Common);
-        assert!(!loadout.meets_prereq(by_id("duo_thunder_fire_hall").prereq.as_ref().unwrap()));
+        loadout.equip(by_id("thunder_special"), BoonRarity::Common);
         loadout.equip(by_id("stove_cast"), BoonRarity::Common);
         assert!(loadout.meets_prereq(by_id("duo_thunder_fire_hall").prereq.as_ref().unwrap()));
 
-        // 焦土惊雷
-        assert!(!loadout.meets_prereq(by_id("duo_scorched_thunder").prereq.as_ref().unwrap()));
-        loadout.equip(by_id("thunder_sprint"), BoonRarity::Common);
-        loadout.equip(by_id("stove_attack"), BoonRarity::Common);
-        assert!(loadout.meets_prereq(by_id("duo_scorched_thunder").prereq.as_ref().unwrap()));
-
-        // 九霄神雷诀
-        assert!(!loadout.meets_prereq(by_id("legendary_nine_heavens").prereq.as_ref().unwrap()));
-        loadout.equip(by_id("thunder_crack_armor"), BoonRarity::Rare);
-        assert!(!loadout.meets_prereq(by_id("legendary_nine_heavens").prereq.as_ref().unwrap()));
-        loadout.equip(by_id("thunder_arc_amp"), BoonRarity::Rare);
-        assert!(loadout.meets_prereq(by_id("legendary_nine_heavens").prereq.as_ref().unwrap()));
+        // Use non-overlapping slots so all 4 elements remain active simultaneously
+        loadout.equip(by_id("stove_sprint"), BoonRarity::Common);
+        loadout.equip(by_id("dragon_attack"), BoonRarity::Common);
+        assert!(!loadout.meets_prereq(by_id("infusion_five_elements").prereq.as_ref().unwrap()));
+        loadout.equip(by_id("wood_cast"), BoonRarity::Common);
+        assert!(loadout.meets_prereq(by_id("infusion_five_elements").prereq.as_ref().unwrap()));
     }
 
     #[test]

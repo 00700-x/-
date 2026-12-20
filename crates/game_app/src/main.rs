@@ -30,14 +30,14 @@ impl Default for CoreState {
 
 fn setup(mut commands: Commands, core: Res<CoreState>) {
     commands.spawn(Camera2d);
-    info!(flow = ?core.stack.flow, "《幽冥停摆》· 阶段 4 忘川茶肆与双存档启动");
+    info!(flow = ?core.stack.flow, "《幽冥停摆》· 阶段 5 法器器灵与五行神明扩充启动");
 }
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "《幽冥停摆》 - Stage 4 Hub, Narrative & Dual Saves".into(),
+                title: "《幽冥停摆》 - Stage 5 Weapons, Five Elements & CJK UI".into(),
                 resolution: (1280.0_f32, 720.0_f32).into(),
                 ..default()
             }),

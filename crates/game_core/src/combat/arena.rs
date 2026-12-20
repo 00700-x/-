@@ -1,4 +1,5 @@
 use glam::Vec2;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
@@ -12,6 +13,7 @@ use crate::boons::graph::{BoonDef, BoonLoadout, BoonRarity};
 use crate::combat::armor::Armor;
 use crate::combat::context::{DamageContext, DamageTraceStep, SourceKind};
 use crate::combat::pipeline::{resolve_damage, DamageModifier};
+use crate::combat::weapon::{behavior_for, SpecialTraitEffect, WeaponAspectId};
 use crate::dialogue::{default_dialogues, mark_seen, pick_next, DialogueEntry};
 use crate::facts::WorldFacts;
 use crate::meta::{default_arcana_catalog, ArcanaBoard, ArcanaCard, MetaSettings};
@@ -97,6 +99,7 @@ pub struct Enemy {
     pub shock_timer: f32,
     pub sprint_proc_cd: f32,
     pub ranged_shot_done: bool,
+    pub vulnerable_timer: f32,
 }
 
 /// 敌方弹幕（白无常·谢必安 长舌魂符）
@@ -303,6 +306,7 @@ pub struct CombatSandbox {
     pub arcana_open: bool,
     pub save_dirty_meta: bool,
     pub save_dirty_run: bool,
+    pub weapon_aspect: WeaponAspectId,
 }
 
 impl CombatSandbox {
@@ -359,9 +363,17 @@ impl CombatSandbox {
             arcana_open: false,
             save_dirty_meta: false,
             save_dirty_run: false,
+            weapon_aspect: WeaponAspectId::default(),
         };
         s.apply_arcana_bonuses_to_fresh_run();
         s
+    }
+
+    pub fn set_weapon_aspect(&mut self, aspect: WeaponAspectId) {
+        self.weapon_aspect = aspect;
+        self.facts.flags.retain(|f| !f.starts_with("equipped_weapon:"));
+        self.facts.set_flag(aspect.fact_flag());
+        self.save_dirty_meta = true;
     }
 
     pub fn apply_arcana_bonuses_to_fresh_run(&mut self) {
@@ -655,6 +667,7 @@ impl CombatSandbox {
             shock_timer: 0.0,
             sprint_proc_cd: 0.0,
             ranged_shot_done: false,
+            vulnerable_timer: 0.0,
         });
     }
 
@@ -840,10 +853,23 @@ impl CombatSandbox {
                 mods.push(DamageModifier::additive_pct("stove_omega_blast", 0.45 * r.multiplier()));
             }
         }
+        if matches!(source_kind, SourceKind::Primary) {
+            if let Some(r) = self.boons.rarity_of("dragon_attack") {
+                mods.push(DamageModifier::additive_pct("dragon_attack", 0.25 * r.multiplier()));
+            }
+        }
+        if matches!(source_kind, SourceKind::Cast | SourceKind::Proc) {
+            if let Some(r) = self.boons.rarity_of("wood_bloom") {
+                mods.push(DamageModifier::additive_pct("wood_bloom", 0.30 * r.multiplier()));
+            }
+        }
         if matches!(source_kind, SourceKind::Omega | SourceKind::Hex)
             && self.arcana_board.is_equipped("arcana_seal")
         {
             mods.push(DamageModifier::additive_pct("arcana_seal", 0.25));
+        }
+        if self.boons.has_boon("infusion_five_elements") {
+            mods.push(DamageModifier::mult("infusion_five_elements", 1.35));
         }
         if target_armored {
             if let Some(r) = self.boons.rarity_of("thunder_crack_armor") {
@@ -855,6 +881,13 @@ impl CombatSandbox {
         }
         if target_in_fire_cast {
             mods.push(DamageModifier::final_mult("stove_cast_shred", 1.25));
+        }
+        if let Some(r) = self.boons.rarity_of("moon_crit") {
+            let chance = (0.25 * r.multiplier()).min(0.70);
+            if self.rng.enemy.gen::<f32>() < chance {
+                ctx.is_crit = true;
+                mods.push(DamageModifier::final_mult("moon_crit", 1.70));
+            }
         }
 
         let total = resolve_damage(&mut ctx, &mods);
@@ -1033,6 +1066,9 @@ impl CombatSandbox {
         if self.arcana_board.is_equipped("arcana_qi") {
             regen += 6.0;
         }
+        if let Some(r) = self.boons.rarity_of("moon_swift_omega") {
+            regen += 7.0 * r.multiplier();
+        }
         let any_burning = self.enemies.iter().any(|e| e.karma_fire_stacks > 0);
         if any_burning {
             if let Some(r) = self.boons.rarity_of("stove_regen") {
@@ -1052,6 +1088,7 @@ impl CombatSandbox {
             }
         }
 
+        let charge_rate = if self.boons.has_boon("moon_swift_omega") { 1.35 } else { 1.0 };
         let charging_allowed = self.player.action.is_none();
         if charging_allowed
             && (input.attack_held || input.special_held)
@@ -1060,7 +1097,7 @@ impl CombatSandbox {
             if self.player.charge_time == 0.0 {
                 self.player.charging_special = input.special_held && !input.attack_held;
             }
-            self.player.charge_time += FIXED_DT;
+            self.player.charge_time += FIXED_DT * charge_rate;
         } else if self.player.charge_time >= Self::CHARGE_THRESHOLD
             && !input.attack_held
             && !input.special_held
@@ -1107,6 +1144,7 @@ impl CombatSandbox {
             self.start_player_action(next_input, move_dir, aim_dir, events);
         }
 
+        let w = behavior_for(self.weapon_aspect);
         if let Some(mut act) = self.player.action.take() {
             let data = ActionFrameData::for_kind(act.kind);
             let phase = data.phase_at(act.frame);
@@ -1121,7 +1159,7 @@ impl CombatSandbox {
                     self.player.vel = act.dir * lunge;
                 }
                 ActionKind::Special => {
-                    let lunge = if act.frame < 4 { 110.0 } else { 0.0 };
+                    let lunge = if act.frame < 5 { w.special_lunge_speed() } else { 0.0 };
                     self.player.vel = act.dir * lunge;
                 }
                 ActionKind::OmegaAttack => {
@@ -1141,7 +1179,7 @@ impl CombatSandbox {
                     self.ink_puddles.push(InkPuddle {
                         pos: self.player.pos + act.dir * 68.0,
                         radius: 62.0,
-                        remaining: 4.0,
+                        remaining: w.ink_puddle_duration(),
                     });
                 }
                 self.check_player_hitbox(&mut act, events);
@@ -1307,15 +1345,40 @@ impl CombatSandbox {
     }
 
     fn check_player_hitbox(&mut self, act: &mut ActiveAction, events: &mut Vec<CombatEvent>) {
-        let (range, min_dot, base_dmg, knockback, heavy, source_kind) = match act.kind {
-            ActionKind::Attack1 => (98.0, 0.20, 20.0, 200.0, false, SourceKind::Primary),
-            ActionKind::Attack2 => (104.0, 0.15, 23.0, 220.0, false, SourceKind::Primary),
-            ActionKind::Attack3 => (128.0, -0.05, 42.0, 360.0, true, SourceKind::Primary),
-            ActionKind::Special => (165.0, 0.25, 28.0, 240.0, false, SourceKind::Special),
-            ActionKind::OmegaAttack => (165.0, -1.0, 68.0, 440.0, true, SourceKind::Omega),
-            ActionKind::OmegaSpecial => (195.0, -1.0, 76.0, 480.0, true, SourceKind::Omega),
+        let w = behavior_for(self.weapon_aspect);
+        let (spec, source_kind) = match act.kind {
+            ActionKind::Attack1 => (w.attack1(), SourceKind::Primary),
+            ActionKind::Attack2 => (w.attack2(), SourceKind::Primary),
+            ActionKind::Attack3 => (w.attack3(), SourceKind::Primary),
+            ActionKind::Special => (w.special(), SourceKind::Special),
+            ActionKind::OmegaAttack => (
+                crate::combat::weapon::StrikeSpec {
+                    range: 165.0,
+                    min_dot: -1.0,
+                    base_damage: 68.0,
+                    knockback: 440.0,
+                    heavy: true,
+                },
+                SourceKind::Omega,
+            ),
+            ActionKind::OmegaSpecial => (
+                crate::combat::weapon::StrikeSpec {
+                    range: 195.0,
+                    min_dot: -1.0,
+                    base_damage: 76.0,
+                    knockback: 480.0,
+                    heavy: true,
+                },
+                SourceKind::Omega,
+            ),
             ActionKind::Dash | ActionKind::Cast => return,
         };
+        let range = spec.range;
+        let min_dot = spec.min_dot;
+        let base_dmg = spec.base_damage;
+        let kb_mul = if self.boons.has_boon("dragon_wall_slam") { 1.45 } else { 1.0 };
+        let knockback = spec.knockback * kb_mul;
+        let heavy = spec.heavy;
 
         let hits: Vec<(u32, Vec2, Vec2, bool, bool, bool, u32)> = self
             .enemies
@@ -1364,17 +1427,33 @@ impl CombatSandbox {
                 }
             }
 
-            if act.kind == ActionKind::Special && has_ink {
-                let splash_dmg = self.compute_damage(SourceKind::Proc, 16.0, 1, armored, in_fire);
-                let splash_ids: Vec<(u32, Vec2)> = self
-                    .enemies
-                    .iter()
-                    .filter(|e| e.pos.distance(pos) <= 95.0 + e.radius)
-                    .map(|e| (e.id, e.pos))
-                    .collect();
-                for (sid, spos) in splash_ids {
-                    let sdir = (spos - pos).normalize_or_zero();
-                    self.deal_damage_to_enemy(sid, splash_dmg, sdir * 60.0, false, HitElement::Ink, 1, events);
+            if act.kind == ActionKind::Special {
+                match w.special_effect() {
+                    SpecialTraitEffect::InkSplash(splash_base) if has_ink => {
+                        let splash_dmg = self.compute_damage(SourceKind::Proc, splash_base, 1, armored, in_fire);
+                        let splash_ids: Vec<(u32, Vec2)> = self
+                            .enemies
+                            .iter()
+                            .filter(|e| e.pos.distance(pos) <= 95.0 + e.radius)
+                            .map(|e| (e.id, e.pos))
+                            .collect();
+                        for (sid, spos) in splash_ids {
+                            let sdir = (spos - pos).normalize_or_zero();
+                            self.deal_damage_to_enemy(sid, splash_dmg, sdir * 60.0, false, HitElement::Ink, 1, events);
+                        }
+                    }
+                    SpecialTraitEffect::PullChainAndVulnerable { vuln_secs } => {
+                        // 钟馗形态：铜钱锁链拉扯至身前并施加易伤
+                        let target_pos = self.player.pos + act.dir * 52.0;
+                        if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                            let pull = (target_pos - e.pos) * 0.85;
+                            e.pos += pull;
+                            e.vulnerable_timer = e.vulnerable_timer.max(vuln_secs);
+                            e.ai_state = EnemyAiState::Stagger;
+                            e.state_timer = e.state_timer.max(0.55);
+                        }
+                    }
+                    _ => {}
                 }
             }
 
@@ -1388,6 +1467,11 @@ impl CombatSandbox {
                         if e.karma_fire_tick <= 0.0 {
                             e.karma_fire_tick = 0.5;
                         }
+                    }
+                }
+                if self.boons.has_boon("dragon_attack") {
+                    if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
+                        e.slow_timer = e.slow_timer.max(2.5);
                     }
                 }
             }
@@ -1513,8 +1597,15 @@ impl CombatSandbox {
         let mut boss_broke_kind: Option<EnemyKind> = None;
 
         if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == id) {
+            let mut final_damage = damage;
+            if enemy.vulnerable_timer > 0.0 {
+                final_damage *= 1.30;
+            }
+            if enemy.slow_timer > 0.0 && self.boons.has_boon("dragon_wall_slam") {
+                final_damage *= 1.22;
+            }
             enemy.flash_timer = 0.10;
-            let (hp_dmg, was_armored, just_broke) = apply_damage(enemy, damage, knockback, heavy);
+            let (hp_dmg, was_armored, just_broke) = apply_damage(enemy, final_damage, knockback, heavy);
             broke = just_broke;
             break_pos = enemy.pos;
             if broke && enemy.kind.is_boss() {
@@ -1714,6 +1805,7 @@ impl CombatSandbox {
             enemy.ink_mark_timer = (enemy.ink_mark_timer - FIXED_DT).max(0.0);
             enemy.shock_timer = (enemy.shock_timer - FIXED_DT).max(0.0);
             enemy.sprint_proc_cd = (enemy.sprint_proc_cd - FIXED_DT).max(0.0);
+            enemy.vulnerable_timer = (enemy.vulnerable_timer - FIXED_DT).max(0.0);
 
             if enemy.karma_fire_stacks > 0 {
                 enemy.karma_fire_tick -= FIXED_DT;
@@ -1993,6 +2085,30 @@ fn apply_damage(enemy: &mut Enemy, damage: f32, knockback: Vec2, heavy: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zhongkui_special_pulls_enemy_and_applies_vulnerable() {
+        let mut s = CombatSandbox::new(101);
+        s.set_weapon_aspect(WeaponAspectId::JudgeBrushZhongKui);
+        s.start_new_run();
+        s.enemies.truncate(1);
+        s.enemies[0].pos = s.player.pos + Vec2::new(220.0, 0.0);
+        let initial_dist = s.enemies[0].pos.distance(s.player.pos);
+
+        let _ = s.tick(FrameInput {
+            special_pressed: true,
+            aim_dir: Vec2::X,
+            ..Default::default()
+        });
+        for _ in 0..10 {
+            let _ = s.tick(FrameInput {
+                aim_dir: Vec2::X,
+                ..Default::default()
+            });
+        }
+        assert!(s.enemies[0].pos.distance(s.player.pos) < initial_dist * 0.6);
+        assert!(s.enemies[0].vulnerable_timer > 1.0);
+    }
 
     #[test]
     fn nested_shop_to_draft_to_shop_works() {

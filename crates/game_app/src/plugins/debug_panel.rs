@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPlugin};
 use game_core::boons::graph::BoonRarity;
+use game_core::combat::weapon::WeaponAspectId;
 use game_core::dialogue::HUB_NPCS;
 use game_core::room::layout::RoomKind;
 use game_core::state::RunFlow;
@@ -12,6 +13,7 @@ use crate::save_store::SavePaths;
 pub struct DebugUiState {
     pub open: bool,
     pub selected_rarity: usize,
+    pub fonts_loaded: bool,
 }
 
 pub struct DebugPanelPlugin;
@@ -23,6 +25,7 @@ impl Plugin for DebugPanelPlugin {
             .add_systems(
                 Update,
                 (
+                    ensure_cjk_font,
                     toggle_debug_keys,
                     draw_hub_overlay,
                     draw_arcana_overlay,
@@ -35,6 +38,44 @@ impl Plugin for DebugPanelPlugin {
                 ),
             );
     }
+}
+
+/// 自动探测并加载系统中文字体（优先 Noto Serif CJK，贴合水墨国风）
+fn ensure_cjk_font(mut contexts: EguiContexts, mut ui_state: ResMut<DebugUiState>) {
+    if ui_state.fonts_loaded {
+        return;
+    }
+    ui_state.fonts_loaded = true;
+
+    let candidates = [
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    ];
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "cjk_ink".to_owned(),
+                egui::FontData::from_owned(bytes),
+            );
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "cjk_ink".to_owned());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push("cjk_ink".to_owned());
+            contexts.ctx_mut().set_fonts(fonts);
+            info!(path, "已为 bevy_egui 加载中文字体");
+            return;
+        }
+    }
+    warn!("未找到系统中文字体，UI 中文可能显示为方块");
 }
 
 fn toggle_debug_keys(
@@ -104,6 +145,23 @@ fn draw_hub_overlay(
             });
 
             ui.separator();
+            ui.strong("欧冶子炉台（切换法器与器灵）：");
+            let mut chosen_weapon: Option<WeaponAspectId> = None;
+            ui.horizontal_wrapped(|ui| {
+                for &w in WeaponAspectId::ALL {
+                    let selected = sandbox.0.weapon_aspect == w;
+                    if ui
+                        .selectable_label(selected, w.display_name())
+                        .on_hover_text(w.summary())
+                        .clicked()
+                    {
+                        chosen_weapon = Some(w);
+                    }
+                }
+            });
+            ui.small(sandbox.0.weapon_aspect.summary());
+
+            ui.separator();
             ui.strong("出巡前筹备：");
             let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
             let cap = sandbox.0.arcana_board.capacity;
@@ -136,6 +194,10 @@ fn draw_hub_overlay(
                     continue_run = true;
                 }
             });
+
+            if let Some(w) = chosen_weapon {
+                sandbox.0.set_weapon_aspect(w);
+            }
         });
 
     if let Some(npc) = talk_npc {
@@ -386,7 +448,10 @@ fn draw_boon_draft_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
                         let god_label = match opt.boon.god.as_str() {
                             "thunder" => "雷部天尊",
                             "stove" => "司灶神君",
-                            "duo" => "双重神敕",
+                            "dragon" => "四海龙君",
+                            "wood" => "山鬼·句芒",
+                            "moon" => "太阴星君",
+                            "duo" => "双重神敕 / 共鸣",
                             _ => &opt.boon.god,
                         };
                         ui.label(format!("({god_label} · {:?})", opt.boon.slot));
