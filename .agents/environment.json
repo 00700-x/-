@@ -1,0 +1,3 @@
+{
+  "install": "PKGS=\"g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev libxcursor-dev libxrandr-dev libxi-dev libvulkan-dev mesa-vulkan-drivers lld libfontconfig1-dev\"; MISSING=\"\"; for p in $PKGS; do dpkg -s \"$p\" >/dev/null 2>&1 || MISSING=\"$MISSING $p\"; done; if [ -n \"$MISSING\" ]; then sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $MISSING; fi; cargo fetch"
+}

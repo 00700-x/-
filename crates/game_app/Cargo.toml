@@ -1,0 +1,14 @@
+[package]
+name = "game_app"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+game_core = { path = "../game_core" }
+bevy.workspace = true
+bevy_egui.workspace = true
+anyhow.workspace = true
+directories.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+tracing.workspace = true
