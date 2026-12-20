@@ -1,10 +1,12 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPlugin};
 use game_core::boons::graph::BoonRarity;
+use game_core::dialogue::HUB_NPCS;
 use game_core::room::layout::RoomKind;
 use game_core::state::RunFlow;
 
 use crate::plugins::combat_sandbox::{SandboxRes, ViewState};
+use crate::save_store::SavePaths;
 
 #[derive(Resource, Default)]
 pub struct DebugUiState {
@@ -22,6 +24,9 @@ impl Plugin for DebugPanelPlugin {
                 Update,
                 (
                     toggle_debug_keys,
+                    draw_hub_overlay,
+                    draw_arcana_overlay,
+                    draw_dialogue_overlay,
                     draw_door_bar,
                     draw_shop_or_npc_overlay,
                     draw_boon_draft_overlay,
@@ -47,12 +52,206 @@ fn toggle_debug_keys(
             sandbox.0.open_boon_draft(None);
         }
     }
+    if sandbox.0.active_dialogue.is_some()
+        && (keys.just_pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Enter))
+    {
+        sandbox.0.advance_dialogue();
+    }
 }
 
-/// 房门奖励预告快捷栏（清房后显示，可点击或按 1/2/3 或走进北墙门）
+/// 忘川茶肆 · 往生渡 Hub 界面
+fn draw_hub_overlay(
+    mut contexts: EguiContexts,
+    mut sandbox: ResMut<SandboxRes>,
+    mut save_paths: ResMut<SavePaths>,
+) {
+    if sandbox.0.state_stack.flow != RunFlow::Hub || sandbox.0.active_dialogue.is_some() || sandbox.0.arcana_open {
+        return;
+    }
+
+    let ctx = contexts.ctx_mut();
+    let mut talk_npc: Option<&'static str> = None;
+    let mut start_run = false;
+    let mut continue_run = false;
+    let mut open_arcana = false;
+    let mut toggle_incense: Option<bool> = None;
+    let mut toggle_oath: Option<bool> = None;
+
+    let has_run_save = save_paths.pending_run_save.is_some();
+
+    egui::Window::new("忘川茶肆 · 往生渡 (Hub)")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .default_width(500.0)
+        .show(ctx, |ui| {
+            ui.label("岁星轮回仪停摆，游方判官每一次战死都会被拽回后院还魂汤池。");
+            ui.label(format!(
+                "累计出巡：{} 次 | 魂归汤池：{} 次 | 人间香火减伤：{:.0}%",
+                sandbox.0.facts.get_counter("runs_count"),
+                sandbox.0.facts.get_counter("death_count"),
+                sandbox.0.meta_settings.damage_reduction() * 100.0
+            ));
+            ui.separator();
+
+            ui.strong("茶肆常驻人物（优先级剧情对话）：");
+            ui.horizontal_wrapped(|ui| {
+                for (id, name) in HUB_NPCS {
+                    if ui.button(format!("与「{name}」交谈")).clicked() {
+                        talk_npc = Some(*id);
+                    }
+                }
+            });
+
+            ui.separator();
+            ui.strong("出巡前筹备：");
+            let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
+            let cap = sandbox.0.arcana_board.capacity;
+            if ui.button(format!("命格符盘（神识 {used}/{cap}）")).clicked() {
+                open_arcana = true;
+            }
+
+            let mut incense = sandbox.0.meta_settings.incense_mode_enabled;
+            if ui
+                .checkbox(&mut incense, "开启「人间香火」（每次战死 +2% 永久减伤，上限 80%）")
+                .changed()
+            {
+                toggle_incense = Some(incense);
+            }
+
+            let mut oath = sandbox.0.meta_settings.oath_hard_armor;
+            if ui
+                .checkbox(&mut oath, "签署「天劫契 · 重甲」（敌人气血与护甲 +30%）")
+                .changed()
+            {
+                toggle_oath = Some(oath);
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("启程前往「鬼市灯街」").clicked() {
+                    start_run = true;
+                }
+                if has_run_save && ui.button("断点续玩 (save_run.ron)").clicked() {
+                    continue_run = true;
+                }
+            });
+        });
+
+    if let Some(npc) = talk_npc {
+        sandbox.0.open_npc_dialogue(npc);
+    }
+    if open_arcana {
+        sandbox.0.arcana_open = true;
+    }
+    if let Some(en) = toggle_incense {
+        sandbox.0.set_incense_mode(en);
+    }
+    if let Some(o) = toggle_oath {
+        sandbox.0.meta_settings.oath_hard_armor = o;
+        sandbox.0.save_dirty_meta = true;
+    }
+    if start_run {
+        sandbox.0.start_new_run();
+    } else if continue_run {
+        if let Some(run) = save_paths.pending_run_save.take() {
+            sandbox.0.apply_run_save(run);
+        }
+    }
+}
+
+/// 命格符盘（容量上限天赋盘）
+fn draw_arcana_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
+    if !sandbox.0.arcana_open {
+        return;
+    }
+
+    let ctx = contexts.ctx_mut();
+    let mut toggle_id: Option<String> = None;
+    let mut close = false;
+    let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
+    let cap = sandbox.0.arcana_board.capacity;
+
+    egui::Window::new(format!("命格符盘（神识 {used}/{cap}）"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .default_width(440.0)
+        .show(ctx, |ui| {
+            ui.small("受神识容量上限限制，请取舍最契合本局打法的符箓。");
+            ui.separator();
+            for card in &sandbox.0.arcana_catalog {
+                let eq = sandbox.0.arcana_board.is_equipped(&card.id);
+                ui.horizontal(|ui| {
+                    let prefix = if eq { "●" } else { "○" };
+                    ui.vertical(|ui| {
+                        ui.strong(format!("{prefix} {}（神识 {}）", card.name, card.cost));
+                        ui.small(&card.desc);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let btn = if eq { "卸下" } else { "镶嵌" };
+                        let can_equip = eq || used + card.cost <= cap;
+                        if ui.add_enabled(can_equip, egui::Button::new(btn)).clicked() {
+                            toggle_id = Some(card.id.clone());
+                        }
+                    });
+                });
+                ui.separator();
+            }
+            if ui.button("完成并返回茶肆").clicked() {
+                close = true;
+            }
+        });
+
+    if let Some(id) = toggle_id {
+        sandbox.0.toggle_arcana_card(&id);
+    }
+    if close {
+        sandbox.0.arcana_open = false;
+    }
+}
+
+/// 优先级对话覆盖框（Overlay::Dialogue）
+fn draw_dialogue_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
+    let Some((entry, idx)) = sandbox.0.active_dialogue.clone() else {
+        return;
+    };
+    let Some((speaker, text)) = entry.lines.get(idx).cloned() else {
+        sandbox.0.advance_dialogue();
+        return;
+    };
+
+    let ctx = contexts.ctx_mut();
+    let mut advance = false;
+    let is_last = idx + 1 >= entry.lines.len();
+
+    egui::Window::new(format!("{speaker}  ({}/{})", idx + 1, entry.lines.len()))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -40.0))
+        .default_width(680.0)
+        .show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(text).size(16.0));
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(if is_last { "结束对话 [Space]" } else { "继续 [Space]" })
+                    .clicked()
+                {
+                    advance = true;
+                }
+            });
+        });
+
+    if advance {
+        sandbox.0.advance_dialogue();
+    }
+}
+
 fn draw_door_bar(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
     if !sandbox.0.doors_unlocked
-        || sandbox.0.state_stack.flow == RunFlow::Settlement
+        || matches!(sandbox.0.state_stack.flow, RunFlow::Hub | RunFlow::Settlement)
         || sandbox.0.state_stack.is_combat_paused()
     {
         return;
@@ -87,12 +286,12 @@ fn draw_door_bar(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
 
     if let Some(i) = chosen {
         let _ = sandbox.0.enter_door(i);
+        sandbox.0.save_dirty_run = true;
     } else if do_reroll {
         sandbox.0.reroll_doors();
     }
 }
 
-/// 鬼市货摊（商店）与茶棚奇遇（NPC）覆盖面板；支持嵌套 Shop -> BoonDraft -> Shop
 fn draw_shop_or_npc_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
     if sandbox.0.state_stack.is_combat_paused() {
         return;
@@ -236,6 +435,7 @@ fn draw_settlement_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
     }
 
     let ctx = contexts.ctx_mut();
+    let mut go_hub = false;
     let mut restart = false;
 
     egui::Window::new(if sandbox.0.settlement_victory {
@@ -246,28 +446,40 @@ fn draw_settlement_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
     .collapsible(false)
     .resizable(false)
     .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-    .default_width(420.0)
+    .default_width(430.0)
     .show(ctx, |ui| {
         ui.label(&sandbox.0.settlement_reason);
         ui.separator();
-        ui.label(format!("到达房间：{}/{}", sandbox.0.director.depth, sandbox.0.director.total_rooms));
-        ui.label(format!("斩杀数：{} | 神敕数：{} | 香火钱：{}", sandbox.0.kills, sandbox.0.boons.owned.len(), sandbox.0.coins));
+        ui.label(format!(
+            "到达房间：{}/{}",
+            sandbox.0.director.depth, sandbox.0.director.total_rooms
+        ));
+        ui.label(format!(
+            "斩杀数：{} | 神敕数：{} | 香火钱：{}",
+            sandbox.0.kills,
+            sandbox.0.boons.owned.len(),
+            sandbox.0.coins
+        ));
         ui.label(format!(
             "累计局数：{} | 死亡次数：{}",
             sandbox.0.facts.get_counter("runs_count"),
             sandbox.0.facts.get_counter("death_count")
         ));
-        if sandbox.0.facts.has_flag("killed_by_boss_wuchang") {
-            ui.colored_label(egui::Color32::from_rgb(195, 65, 45), "已记录事实：killed_by_boss_wuchang");
-        }
         ui.add_space(8.0);
-        if ui.button("再来一局（重入鬼市灯街）").clicked() {
-            restart = true;
-        }
+        ui.horizontal(|ui| {
+            if ui.button("返回忘川茶肆（触发死后剧情）").clicked() {
+                go_hub = true;
+            }
+            if ui.button("直接再来一局").clicked() {
+                restart = true;
+            }
+        });
     });
 
-    if restart {
-        sandbox.0.reset();
+    if go_hub {
+        sandbox.0.return_to_hub();
+    } else if restart {
+        sandbox.0.start_new_run();
     }
 }
 
@@ -292,23 +504,48 @@ fn draw_debug_panel(
             ui.checkbox(&mut view.show_hitbox, "显示 Hitbox / 无敌帧 (H)");
 
             ui.horizontal_wrapped(|ui| {
+                if ui.button("回茶肆 Hub").clicked() {
+                    sandbox.0.return_to_hub();
+                }
                 if ui.button("满卦象").clicked() {
                     sandbox.0.player.hex_charge = sandbox.0.player.hex_max_charge;
                 }
                 if ui.button("清空敌人").clicked() {
                     sandbox.0.enemies.clear();
                 }
-                if ui.button("跳至商店").clicked() {
+                if ui.button("商店").clicked() {
                     let _ = sandbox.0.jump_to_room_kind(RoomKind::Shop);
                 }
-                if ui.button("跳至奇遇").clicked() {
+                if ui.button("奇遇").clicked() {
                     let _ = sandbox.0.jump_to_room_kind(RoomKind::Npc);
                 }
-                if ui.button("跳至精英").clicked() {
+                if ui.button("精英").clicked() {
                     let _ = sandbox.0.jump_to_room_kind(RoomKind::Elite);
                 }
-                if ui.button("直达黑白无常").clicked() {
+                if ui.button("黑白无常").clicked() {
                     let _ = sandbox.0.jump_to_room_kind(RoomKind::Boss);
+                }
+            });
+
+            ui.separator();
+            ui.heading("WorldFacts 对话调试器");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("+死亡死于无常").clicked() {
+                    sandbox.0.facts.set_flag("killed_by_boss_wuchang");
+                    sandbox.0.facts.inc_counter("death_count", 1);
+                    sandbox.0.save_dirty_meta = true;
+                }
+                if ui.button("+5次死亡").clicked() {
+                    sandbox.0.facts.inc_counter("death_count", 5);
+                    sandbox.0.save_dirty_meta = true;
+                }
+                if ui.button("+达成雷火炼殿").clicked() {
+                    sandbox.0.facts.set_flag("has_duo_thunder_fire");
+                    sandbox.0.save_dirty_meta = true;
+                }
+                if ui.button("+通关鬼市").clicked() {
+                    sandbox.0.facts.set_flag("cleared_biome_1");
+                    sandbox.0.save_dirty_meta = true;
                 }
             });
 
@@ -330,7 +567,7 @@ fn draw_debug_panel(
             let mut to_grant: Option<String> = None;
             egui::ScrollArea::vertical()
                 .id_salt("boon_grant_scroll")
-                .max_height(150.0)
+                .max_height(130.0)
                 .show(ui, |ui| {
                     for b in &sandbox.0.catalog {
                         let owned = sandbox.0.boons.has_boon(&b.id);
@@ -352,7 +589,7 @@ fn draw_debug_panel(
             ui.heading("五阶段伤害溯源 Trace");
             egui::ScrollArea::vertical()
                 .id_salt("trace_scroll")
-                .max_height(160.0)
+                .max_height(130.0)
                 .show(ui, |ui| {
                     for (i, entry) in sandbox.0.damage_logs.iter().rev().enumerate() {
                         let header = format!("{:?} -> {:.1}", entry.source, entry.total);
