@@ -12,10 +12,13 @@ use crate::boons::graph::{BoonDef, BoonLoadout, BoonRarity};
 use crate::combat::armor::Armor;
 use crate::combat::context::{DamageContext, DamageTraceStep, SourceKind};
 use crate::combat::pipeline::{resolve_damage, DamageModifier};
+use crate::dialogue::{default_dialogues, mark_seen, pick_next, DialogueEntry};
 use crate::facts::WorldFacts;
+use crate::meta::{default_arcana_catalog, ArcanaBoard, ArcanaCard, MetaSettings};
 use crate::rng::SeededRngSet;
 use crate::room::director::RunDirector;
 use crate::room::layout::{DoorReward, ExitDoor, ObstacleRect, RoomKind, RoomTemplate};
+use crate::save::{MetaSave, RunSave, SAVE_SCHEMA_VERSION};
 use crate::state::{GameStateStack, Overlay, RunFlow};
 
 pub const FIXED_DT: f32 = 1.0 / 60.0;
@@ -290,6 +293,16 @@ pub struct CombatSandbox {
     pub damage_logs: VecDeque<DamageLogEntry>,
     pub god_mode: bool,
     pub infinite_magick: bool,
+
+    // Stage 4: 忘川茶肆 Hub / 优先级对话 / 命格符盘 / 人间香火 & 天劫契 / 双存档
+    pub arcana_catalog: Vec<ArcanaCard>,
+    pub arcana_board: ArcanaBoard,
+    pub meta_settings: MetaSettings,
+    pub dialogues: Vec<DialogueEntry>,
+    pub active_dialogue: Option<(DialogueEntry, usize)>,
+    pub arcana_open: bool,
+    pub save_dirty_meta: bool,
+    pub save_dirty_run: bool,
 }
 
 impl CombatSandbox {
@@ -304,10 +317,10 @@ impl CombatSandbox {
 
         let mut facts = WorldFacts::default();
         facts.set_flag("equipped_weapon:judge_brush");
-        facts.inc_counter("runs_count", 1);
+        facts.set_flag("god_mode_off");
 
         let mut s = Self {
-            state_stack: GameStateStack::new(RunFlow::RoomCombat),
+            state_stack: GameStateStack::new(RunFlow::Hub),
             facts,
             director,
             current_room: start_room,
@@ -338,15 +351,42 @@ impl CombatSandbox {
             damage_logs: VecDeque::with_capacity(24),
             god_mode: false,
             infinite_magick: false,
+            arcana_catalog: default_arcana_catalog(),
+            arcana_board: ArcanaBoard::default(),
+            meta_settings: MetaSettings::default(),
+            dialogues: default_dialogues(),
+            active_dialogue: None,
+            arcana_open: false,
+            save_dirty_meta: false,
+            save_dirty_run: false,
         };
-        s.setup_current_room();
+        s.apply_arcana_bonuses_to_fresh_run();
         s
     }
 
-    pub fn reset(&mut self) {
+    pub fn apply_arcana_bonuses_to_fresh_run(&mut self) {
+        let mut max_hp = 100.0;
+        let mut rerolls = 3;
+        let mut coins = 35;
+        if self.arcana_board.is_equipped("arcana_vitality") {
+            max_hp += 35.0;
+        }
+        if self.arcana_board.is_equipped("arcana_dice") {
+            rerolls += 2;
+        }
+        if self.arcana_board.is_equipped("arcana_wealth") {
+            coins += 45;
+        }
+        self.player.max_hp = max_hp;
+        self.player.hp = max_hp;
+        self.rerolls_left = rerolls;
+        self.coins = coins;
+    }
+
+    pub fn start_new_run(&mut self) {
         self.director.reset();
-        self.state_stack = GameStateStack::new(RunFlow::RoomCombat);
         self.facts.inc_counter("runs_count", 1);
+        self.sync_incense_fact();
         self.player = Player::default();
         self.enemies.clear();
         self.projectiles.clear();
@@ -355,16 +395,139 @@ impl CombatSandbox {
         self.fire_patches.clear();
         self.hitstop_frames = 0;
         self.kills = 0;
-        self.coins = 35;
         self.settlement_victory = false;
         self.settlement_reason.clear();
         self.boons = BoonLoadout::new(4);
         self.draft_options.clear();
         self.draft_pending = false;
         self.draft_filter_god = None;
-        self.rerolls_left = 3;
         self.damage_logs.clear();
+        self.active_dialogue = None;
+        self.arcana_open = false;
+        self.apply_arcana_bonuses_to_fresh_run();
         self.current_room = self.director.pick_template(RoomKind::Combat, &mut self.rng);
+        self.setup_current_room();
+        self.save_dirty_meta = true;
+        self.save_dirty_run = true;
+    }
+
+    pub fn return_to_hub(&mut self) {
+        self.state_stack = GameStateStack::new(RunFlow::Hub);
+        self.enemies.clear();
+        self.projectiles.clear();
+        self.cast_zones.clear();
+        self.ink_puddles.clear();
+        self.fire_patches.clear();
+        self.doors.clear();
+        self.doors_unlocked = false;
+        self.draft_pending = false;
+        self.draft_options.clear();
+        self.active_dialogue = None;
+        self.arcana_open = false;
+        self.save_dirty_meta = true;
+    }
+
+    pub fn reset(&mut self) {
+        self.start_new_run();
+    }
+
+    pub fn sync_incense_fact(&mut self) {
+        if self.meta_settings.incense_mode_enabled {
+            self.facts.flags.remove("god_mode_off");
+        } else {
+            self.facts.set_flag("god_mode_off");
+        }
+    }
+
+    pub fn set_incense_mode(&mut self, enabled: bool) {
+        self.meta_settings.incense_mode_enabled = enabled;
+        self.sync_incense_fact();
+        self.save_dirty_meta = true;
+    }
+
+    pub fn toggle_arcana_card(&mut self, card_id: &str) -> bool {
+        let ok = self.arcana_board.toggle(card_id, &self.arcana_catalog);
+        if ok {
+            self.save_dirty_meta = true;
+        }
+        ok
+    }
+
+    pub fn open_npc_dialogue(&mut self, npc_id: &str) -> bool {
+        self.sync_incense_fact();
+        if let Some(entry) = pick_next(npc_id, &self.facts, &self.dialogues, &mut self.rng).cloned() {
+            mark_seen(&mut self.facts, &entry);
+            self.active_dialogue = Some((entry, 0));
+            if self.state_stack.top_overlay() != Some(Overlay::Dialogue) {
+                self.state_stack.push_overlay(Overlay::Dialogue);
+            }
+            self.save_dirty_meta = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn advance_dialogue(&mut self) {
+        let Some((entry, line_idx)) = self.active_dialogue.take() else {
+            return;
+        };
+        if line_idx + 1 < entry.lines.len() {
+            self.active_dialogue = Some((entry, line_idx + 1));
+        } else if self.state_stack.top_overlay() == Some(Overlay::Dialogue) {
+            self.state_stack.pop_overlay();
+        }
+    }
+
+    pub fn to_meta_save(&self) -> MetaSave {
+        MetaSave {
+            schema_version: SAVE_SCHEMA_VERSION,
+            facts: self.facts.clone(),
+            arcana: self.arcana_board.clone(),
+            settings: self.meta_settings.clone(),
+        }
+    }
+
+    pub fn apply_meta_save(&mut self, save: MetaSave) {
+        self.facts = save.facts;
+        self.arcana_board = save.arcana;
+        self.meta_settings = save.settings;
+        self.sync_incense_fact();
+    }
+
+    pub fn to_run_save(&self) -> RunSave {
+        RunSave {
+            schema_version: SAVE_SCHEMA_VERSION,
+            seed: self.rng.master_seed,
+            depth: self.director.depth,
+            current_reward: self.director.current_reward,
+            hp: self.player.hp,
+            max_hp: self.player.max_hp,
+            coins: self.coins,
+            kills: self.kills,
+            rerolls_left: self.rerolls_left,
+            boons: self.boons.owned.clone(),
+        }
+    }
+
+    pub fn apply_run_save(&mut self, save: RunSave) {
+        self.rng = SeededRngSet::from_seed(save.seed);
+        self.director.reset();
+        self.director.depth = save.depth.clamp(1, self.director.total_rooms);
+        self.director.current_reward = save.current_reward;
+        self.boons.owned = save.boons;
+        self.coins = save.coins;
+        self.kills = save.kills;
+        self.rerolls_left = save.rerolls_left;
+        self.player = Player::default();
+        self.player.max_hp = save.max_hp;
+        self.player.hp = save.hp.clamp(1.0, save.max_hp);
+        let kind = if self.director.depth >= self.director.total_rooms {
+            RoomKind::Boss
+        } else {
+            save.current_reward.room_kind()
+        };
+        self.current_room = self.director.pick_template(kind, &mut self.rng);
         self.setup_current_room();
     }
 
@@ -464,11 +627,12 @@ impl CombatSandbox {
 
     fn spawn_enemy(&mut self, kind: EnemyKind, pos: Vec2, scale: f32) {
         let id = self.alloc_id();
+        let oath = if self.meta_settings.oath_hard_armor { 1.3 } else { 1.0 };
         let (radius, hp, armor) = match kind {
-            EnemyKind::PaperGrunt => (17.0, 52.0 * scale, None),
-            EnemyKind::BronzeYaksha => (23.0, 92.0 * scale, Some(Armor::new(62.0 * scale))),
-            EnemyKind::BlackGuard => (28.0, 290.0, Some(Armor::new(140.0))),
-            EnemyKind::WhiteGuard => (24.0, 250.0, Some(Armor::new(105.0))),
+            EnemyKind::PaperGrunt => (17.0, 52.0 * scale * oath, None),
+            EnemyKind::BronzeYaksha => (23.0, 92.0 * scale * oath, Some(Armor::new(62.0 * scale * oath))),
+            EnemyKind::BlackGuard => (28.0, 290.0 * oath, Some(Armor::new(140.0 * oath))),
+            EnemyKind::WhiteGuard => (24.0, 250.0 * oath, Some(Armor::new(105.0 * oath))),
         };
         self.enemies.push(Enemy {
             id,
@@ -676,6 +840,11 @@ impl CombatSandbox {
                 mods.push(DamageModifier::additive_pct("stove_omega_blast", 0.45 * r.multiplier()));
             }
         }
+        if matches!(source_kind, SourceKind::Omega | SourceKind::Hex)
+            && self.arcana_board.is_equipped("arcana_seal")
+        {
+            mods.push(DamageModifier::additive_pct("arcana_seal", 0.25));
+        }
         if target_armored {
             if let Some(r) = self.boons.rarity_of("thunder_crack_armor") {
                 mods.push(DamageModifier::additive_pct("thunder_crack_armor", 0.35 * r.multiplier()));
@@ -705,7 +874,9 @@ impl CombatSandbox {
     pub fn tick(&mut self, input: FrameInput) -> Vec<CombatEvent> {
         let mut events = Vec::new();
 
-        if self.state_stack.flow == RunFlow::Settlement || self.state_stack.is_combat_paused() {
+        if matches!(self.state_stack.flow, RunFlow::Hub | RunFlow::Settlement)
+            || self.state_stack.is_combat_paused()
+        {
             return events;
         }
 
@@ -779,6 +950,7 @@ impl CombatSandbox {
                 }
                 self.doors_unlocked = true;
                 self.doors = self.director.generate_doors(&mut self.rng);
+                self.save_dirty_run = true;
             }
         }
 
@@ -790,6 +962,7 @@ impl CombatSandbox {
                 .position(|d| self.player.pos.distance(d.pos) <= 44.0)
             {
                 events.extend(self.enter_door(idx));
+                self.save_dirty_run = true;
             }
         }
 
@@ -801,12 +974,15 @@ impl CombatSandbox {
         self.state_stack.flow = RunFlow::Settlement;
         self.state_stack.overlays.clear();
         self.draft_pending = false;
+        self.save_dirty_meta = true;
+        self.sync_incense_fact();
 
         if victory {
             self.facts.set_flag("cleared_biome_1");
             self.settlement_reason = "已通过黑白无常查验，鬼市灯街通行无阻！".into();
         } else {
             self.facts.inc_counter("death_count", 1);
+            self.meta_settings.record_death();
             if self.current_room.kind == RoomKind::Boss {
                 self.facts.set_flag("killed_by_boss_wuchang");
                 self.settlement_reason = "被黑白无常打回还魂汤池（孟婆备好了薄荷茶）".into();
@@ -854,6 +1030,9 @@ impl CombatSandbox {
         self.player.fire_trail_timer = (self.player.fire_trail_timer - FIXED_DT).max(0.0);
 
         let mut regen = 10.0;
+        if self.arcana_board.is_equipped("arcana_qi") {
+            regen += 6.0;
+        }
         let any_burning = self.enemies.iter().any(|e| e.karma_fire_stacks > 0);
         if any_burning {
             if let Some(r) = self.boons.rarity_of("stove_regen") {
@@ -981,12 +1160,13 @@ impl CombatSandbox {
             if !input.dash_held || move_dir.length_squared() < 0.001 {
                 self.player.sprinting = false;
             }
+            let speed_mul = if self.arcana_board.is_equipped("arcana_swift") { 1.18 } else { 1.0 };
             let base_speed = if self.player.sprinting {
-                410.0
+                410.0 * speed_mul
             } else if self.player.charge_time > 0.08 {
                 125.0
             } else {
-                265.0
+                265.0 * speed_mul
             };
             self.player.vel = move_dir * base_speed;
             self.player.pos += self.player.vel * FIXED_DT;
@@ -1625,12 +1805,13 @@ impl CombatSandbox {
                         if !enemy.attack_hit_player && enemy.pos.distance(player_pos) <= hit_range {
                             enemy.attack_hit_player = true;
                             if !self.player.is_invulnerable() && !self.god_mode {
-                                let dmg = match enemy.kind {
+                                let base_dmg = match enemy.kind {
                                     EnemyKind::PaperGrunt => 10.0,
                                     EnemyKind::BronzeYaksha => 18.0,
                                     EnemyKind::BlackGuard => 22.0,
                                     EnemyKind::WhiteGuard => 0.0,
                                 };
+                                let dmg = base_dmg * (1.0 - self.meta_settings.damage_reduction());
                                 self.player.hp = (self.player.hp - dmg).max(0.0);
                                 self.player.flash_timer = 0.16;
                                 self.player.invuln_timer = 0.45;
@@ -1696,7 +1877,7 @@ impl CombatSandbox {
 
             if hit_player {
                 if !self.player.is_invulnerable() && !self.god_mode {
-                    let dmg = p.damage;
+                    let dmg = p.damage * (1.0 - self.meta_settings.damage_reduction());
                     self.player.hp = (self.player.hp - dmg).max(0.0);
                     self.player.flash_timer = 0.16;
                     self.player.invuln_timer = 0.40;
@@ -1858,6 +2039,7 @@ mod tests {
     #[test]
     fn thunder_fire_hall_duo_fires_lightning_in_fire_cast() {
         let mut s = CombatSandbox::new(5);
+        s.start_new_run();
         s.enemies.truncate(1);
         s.enemies[0].pos = s.player.pos + Vec2::new(42.0, 0.0);
         s.grant_boon_by_id("thunder_attack", BoonRarity::Common);

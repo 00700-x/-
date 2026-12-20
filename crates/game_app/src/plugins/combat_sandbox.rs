@@ -294,7 +294,8 @@ fn step_sandbox(
     mut view: ResMut<ViewState>,
     mut vfx_rng: ResMut<VfxRng>,
 ) {
-    if sandbox.0.state_stack.flow == RunFlow::Settlement || sandbox.0.state_stack.is_combat_paused()
+    if matches!(sandbox.0.state_stack.flow, RunFlow::Hub | RunFlow::Settlement)
+        || sandbox.0.state_stack.is_combat_paused()
     {
         return;
     }

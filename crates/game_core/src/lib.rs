@@ -1,7 +1,10 @@
 pub mod action;
 pub mod boons;
 pub mod combat;
+pub mod dialogue;
 pub mod facts;
+pub mod meta;
 pub mod rng;
 pub mod room;
+pub mod save;
 pub mod state;
