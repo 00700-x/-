@@ -717,11 +717,16 @@ fn update_camera_shake(
 
 fn update_hud(
     sandbox: Res<SandboxRes>,
+    mut clear_color: ResMut<ClearColor>,
     mut hp_q: Query<&mut Node, (With<HudHpFill>, Without<HudMagickFill>, Without<HudHexFill>)>,
     mut mp_q: Query<&mut Node, (With<HudMagickFill>, Without<HudHpFill>, Without<HudHexFill>)>,
     mut hex_q: Query<&mut Node, (With<HudHexFill>, Without<HudHpFill>, Without<HudMagickFill>)>,
     mut text_q: Query<&mut Text, With<HudStatsText>>,
 ) {
+    clear_color.0 = match sandbox.0.director.biome {
+        game_core::room::layout::BiomeId::GhostMarket => Color::srgb(0.95, 0.94, 0.91),
+        game_core::room::layout::BiomeId::BloodRiver => Color::srgb(0.86, 0.91, 0.91),
+    };
     let p = &sandbox.0.player;
     if let Ok(mut node) = hp_q.get_single_mut() {
         node.width = Val::Percent((p.hp / p.max_hp * 100.0).clamp(0.0, 100.0));
@@ -739,10 +744,11 @@ fn update_hud(
             ""
         };
         text.0 = format!(
-            "Room {}/{} ({:?}) | Coins {} | Boons {} | Kills {}{}",
+            "{} {}/{} ({}) | Coins {} | Boons {} | Kills {}{}",
+            sandbox.0.director.biome.display_name(),
             sandbox.0.director.depth,
             sandbox.0.director.total_rooms,
-            sandbox.0.current_room.kind,
+            sandbox.0.current_room.kind.label(),
             sandbox.0.coins,
             sandbox.0.boons.owned.len(),
             sandbox.0.kills,
@@ -760,6 +766,7 @@ fn door_color(reward: DoorReward) -> Color {
         DoorReward::Shop => SOUL_CYAN,
         DoorReward::Npc => Color::srgb(0.55, 0.42, 0.72),
         DoorReward::Boss => VERMILION,
+        DoorReward::NextBiome => SOUL_CYAN,
     }
 }
 
@@ -865,6 +872,7 @@ fn render_sandbox_gizmos(
                 EnemyKind::BronzeYaksha => INK_DEEP,
                 EnemyKind::BlackGuard => Color::srgb(0.06, 0.06, 0.08),
                 EnemyKind::WhiteGuard => PAPER_FLASH,
+                EnemyKind::RiverGod => Color::srgb(0.14, 0.34, 0.38),
             }
         };
         gizmos.circle_2d(e.pos, e.radius, body_color);
@@ -874,6 +882,9 @@ fn render_sandbox_gizmos(
             gizmos.circle_2d(e.pos, e.radius * 0.45, SOUL_CYAN);
         } else if e.kind == EnemyKind::BlackGuard {
             gizmos.circle_2d(e.pos, e.radius * 0.45, VERMILION);
+        } else if e.kind == EnemyKind::RiverGod {
+            gizmos.circle_2d(e.pos, e.radius - 8.0, SOUL_CYAN);
+            gizmos.circle_2d(e.pos, e.radius * 0.4, VERMILION);
         }
 
         if let Some(armor) = &e.armor {
@@ -902,6 +913,10 @@ fn render_sandbox_gizmos(
                 }
                 EnemyKind::WhiteGuard => {
                     gizmos.line_2d(e.pos, e.pos + e.facing * 260.0, SOUL_CYAN.with_alpha(0.85));
+                }
+                EnemyKind::RiverGod => {
+                    gizmos.circle_2d(e.pos, e.radius + 26.0, SOUL_CYAN.with_alpha(0.85));
+                    gizmos.line_2d(e.pos, e.pos + e.facing * 220.0, VERMILION.with_alpha(0.75));
                 }
             }
         }

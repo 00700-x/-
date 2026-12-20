@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/game_core",
     "crates/game_app",
+    "tools/data_validator",
 ]
 
 [workspace.package]

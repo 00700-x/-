@@ -3,10 +3,14 @@ use rand::seq::SliceRandom;
 use rand::Rng;
 
 use crate::rng::SeededRngSet;
-use crate::room::layout::{ghost_market_templates, DoorReward, ExitDoor, RoomKind, RoomTemplate};
+use crate::room::layout::{
+    blood_river_templates, ghost_market_templates, BiomeId, DoorReward, ExitDoor, RoomKind,
+    RoomTemplate,
+};
 
-/// 鬼市灯街（第一区）多门奖励预告与节奏调度器
+/// 多生态区（鬼市灯街 / 奈何血河）多门奖励预告与节奏调度器
 pub struct RunDirector {
+    pub biome: BiomeId,
     pub templates: Vec<RoomTemplate>,
     pub depth: u32,
     pub total_rooms: u32,
@@ -20,9 +24,11 @@ pub struct RunDirector {
 
 impl RunDirector {
     pub const BIOME_1_ROOMS: u32 = 8;
+    pub const BIOME_2_ROOMS: u32 = 6;
 
     pub fn new() -> Self {
         Self {
+            biome: BiomeId::GhostMarket,
             templates: ghost_market_templates(),
             depth: 1,
             total_rooms: Self::BIOME_1_ROOMS,
@@ -36,7 +42,20 @@ impl RunDirector {
     }
 
     pub fn reset(&mut self) {
+        self.enter_biome(BiomeId::GhostMarket);
+    }
+
+    pub fn enter_biome(&mut self, biome: BiomeId) {
+        self.biome = biome;
+        self.templates = match biome {
+            BiomeId::GhostMarket => ghost_market_templates(),
+            BiomeId::BloodRiver => blood_river_templates(),
+        };
         self.depth = 1;
+        self.total_rooms = match biome {
+            BiomeId::GhostMarket => Self::BIOME_1_ROOMS,
+            BiomeId::BloodRiver => Self::BIOME_2_ROOMS,
+        };
         self.last_template_id.clear();
         self.last_reward = None;
         self.visited_shop = false;
