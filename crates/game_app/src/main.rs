@@ -28,14 +28,14 @@ impl Default for CoreState {
 
 fn setup(mut commands: Commands, core: Res<CoreState>) {
     commands.spawn(Camera2d);
-    info!(flow = ?core.stack.flow, "《幽冥停摆》· 阶段 2 判官笔与五行神敕沙盒启动");
+    info!(flow = ?core.stack.flow, "《幽冥停摆》· 阶段 3 鬼市灯街闭环启动");
 }
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "《幽冥停摆》 - Judge Brush & Five Elements Sandbox".into(),
+                title: "《幽冥停摆》 - Stage 3 Ghost Market".into(),
                 resolution: (1280.0_f32, 720.0_f32).into(),
                 ..default()
             }),
