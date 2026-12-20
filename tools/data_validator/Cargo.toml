@@ -1,0 +1,8 @@
+[package]
+name = "data_validator"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+game_core = { path = "../../crates/game_core" }
+anyhow.workspace = true

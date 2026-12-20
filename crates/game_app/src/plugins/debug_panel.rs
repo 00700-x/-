@@ -588,7 +588,19 @@ fn draw_debug_panel(
                     let _ = sandbox.0.jump_to_room_kind(RoomKind::Elite);
                 }
                 if ui.button("黑白无常").clicked() {
-                    let _ = sandbox.0.jump_to_room_kind(RoomKind::Boss);
+                    let _ = sandbox
+                        .0
+                        .jump_to_biome(game_core::room::layout::BiomeId::GhostMarket, RoomKind::Boss);
+                }
+                if ui.button("奈何血河").clicked() {
+                    let _ = sandbox
+                        .0
+                        .jump_to_biome(game_core::room::layout::BiomeId::BloodRiver, RoomKind::Combat);
+                }
+                if ui.button("河伯化身").clicked() {
+                    let _ = sandbox
+                        .0
+                        .jump_to_biome(game_core::room::layout::BiomeId::BloodRiver, RoomKind::Boss);
                 }
             });
 

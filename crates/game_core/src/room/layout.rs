@@ -1,6 +1,29 @@
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum BiomeId {
+    #[default]
+    GhostMarket,
+    BloodRiver,
+}
+
+impl BiomeId {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            BiomeId::GhostMarket => "鬼市灯街",
+            BiomeId::BloodRiver => "奈何血河",
+        }
+    }
+
+    pub fn boss_label(self) -> &'static str {
+        match self {
+            BiomeId::GhostMarket => "黑白无常",
+            BiomeId::BloodRiver => "河伯化身",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RoomKind {
     Combat,
@@ -13,11 +36,11 @@ pub enum RoomKind {
 impl RoomKind {
     pub fn label(self) -> &'static str {
         match self {
-            RoomKind::Combat => "鬼市激战",
-            RoomKind::Elite => "精英夜叉",
-            RoomKind::Shop => "鬼市货摊",
-            RoomKind::Npc => "奇遇茶棚",
-            RoomKind::Boss => "无常查验",
+            RoomKind::Combat => "激战",
+            RoomKind::Elite => "精英",
+            RoomKind::Shop => "货摊",
+            RoomKind::Npc => "奇遇",
+            RoomKind::Boss => "守关",
         }
     }
 }
@@ -31,6 +54,7 @@ pub enum DoorReward {
     Shop,
     Npc,
     Boss,
+    NextBiome,
 }
 
 impl DoorReward {
@@ -40,9 +64,10 @@ impl DoorReward {
             DoorReward::BoonStove => "司灶神敕",
             DoorReward::IncenseCoin => "香火钱袋",
             DoorReward::HealTea => "还魂热茶",
-            DoorReward::Shop => "鬼市货摊",
+            DoorReward::Shop => "货郎摊位",
             DoorReward::Npc => "茶棚奇遇",
-            DoorReward::Boss => "黑白无常",
+            DoorReward::Boss => "守关首领",
+            DoorReward::NextBiome => "渡往奈何血河",
         }
     }
 
@@ -288,6 +313,147 @@ pub fn ghost_market_templates() -> Vec<RoomTemplate> {
                 Vec2::new(460.0, 240.0),
                 Vec2::new(-460.0, -240.0),
                 Vec2::new(460.0, -240.0),
+            ],
+        },
+    ]
+}
+
+/// 奈何血河（Biome 2）手工竞技场房间池（共 6 张）
+pub fn blood_river_templates() -> Vec<RoomTemplate> {
+    vec![
+        RoomTemplate {
+            id: "br_01_bamboo_raft".into(),
+            name: "血河竹筏渡".into(),
+            kind: RoomKind::Combat,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![
+                Vec2::new(-300.0, 120.0),
+                Vec2::new(300.0, 120.0),
+                Vec2::new(-120.0, 170.0),
+                Vec2::new(120.0, 170.0),
+            ],
+            obstacles: vec![
+                ObstacleRect {
+                    center: Vec2::new(-240.0, 10.0),
+                    half_size: Vec2::new(42.0, 24.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(240.0, 10.0),
+                    half_size: Vec2::new(42.0, 24.0),
+                },
+            ],
+            lanterns: vec![
+                Vec2::new(-420.0, 210.0),
+                Vec2::new(420.0, 210.0),
+                Vec2::new(-420.0, -210.0),
+                Vec2::new(420.0, -210.0),
+            ],
+        },
+        RoomTemplate {
+            id: "br_02_broken_piers".into(),
+            name: "断桥石墩".into(),
+            kind: RoomKind::Combat,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![
+                Vec2::new(-340.0, 80.0),
+                Vec2::new(340.0, 80.0),
+                Vec2::new(0.0, 185.0),
+                Vec2::new(-170.0, 130.0),
+                Vec2::new(170.0, 130.0),
+            ],
+            obstacles: vec![
+                ObstacleRect {
+                    center: Vec2::new(0.0, 10.0),
+                    half_size: Vec2::new(34.0, 34.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(-270.0, -90.0),
+                    half_size: Vec2::new(30.0, 30.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(270.0, -90.0),
+                    half_size: Vec2::new(30.0, 30.0),
+                },
+            ],
+            lanterns: vec![
+                Vec2::new(-300.0, 230.0),
+                Vec2::new(300.0, 230.0),
+                Vec2::new(0.0, -230.0),
+            ],
+        },
+        RoomTemplate {
+            id: "br_03_elite_shoal".into(),
+            name: "血雾礁滩（精英）".into(),
+            kind: RoomKind::Elite,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![
+                Vec2::new(-240.0, 135.0),
+                Vec2::new(240.0, 135.0),
+                Vec2::new(0.0, 175.0),
+            ],
+            obstacles: vec![
+                ObstacleRect {
+                    center: Vec2::new(-165.0, -10.0),
+                    half_size: Vec2::new(36.0, 36.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(165.0, -10.0),
+                    half_size: Vec2::new(36.0, 36.0),
+                },
+            ],
+            lanterns: vec![
+                Vec2::new(-430.0, 180.0),
+                Vec2::new(430.0, 180.0),
+                Vec2::new(-430.0, -180.0),
+                Vec2::new(430.0, -180.0),
+            ],
+        },
+        RoomTemplate {
+            id: "br_04_ferry_shop".into(),
+            name: "渡口货船".into(),
+            kind: RoomKind::Shop,
+            player_spawn: Vec2::new(0.0, -180.0),
+            enemy_spawns: vec![],
+            obstacles: vec![ObstacleRect {
+                center: Vec2::new(0.0, 90.0),
+                half_size: Vec2::new(84.0, 26.0),
+            }],
+            lanterns: vec![Vec2::new(-150.0, 120.0), Vec2::new(150.0, 120.0)],
+        },
+        RoomTemplate {
+            id: "br_05_shrine_npc".into(),
+            name: "河神庙 · 奇遇".into(),
+            kind: RoomKind::Npc,
+            player_spawn: Vec2::new(0.0, -180.0),
+            enemy_spawns: vec![],
+            obstacles: vec![ObstacleRect {
+                center: Vec2::new(0.0, 80.0),
+                half_size: Vec2::new(48.0, 30.0),
+            }],
+            lanterns: vec![Vec2::new(-130.0, 110.0), Vec2::new(130.0, 110.0)],
+        },
+        RoomTemplate {
+            id: "br_06_boss_hebo".into(),
+            name: "奈何水府 · 河伯化身".into(),
+            kind: RoomKind::Boss,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![Vec2::new(0.0, 130.0)],
+            obstacles: vec![
+                ObstacleRect {
+                    center: Vec2::new(-285.0, 0.0),
+                    half_size: Vec2::new(34.0, 34.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(285.0, 0.0),
+                    half_size: Vec2::new(34.0, 34.0),
+                },
+            ],
+            lanterns: vec![
+                Vec2::new(-450.0, 235.0),
+                Vec2::new(0.0, 235.0),
+                Vec2::new(450.0, 235.0),
+                Vec2::new(-450.0, -235.0),
+                Vec2::new(450.0, -235.0),
             ],
         },
     ]

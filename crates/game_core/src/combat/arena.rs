@@ -19,7 +19,7 @@ use crate::facts::WorldFacts;
 use crate::meta::{default_arcana_catalog, ArcanaBoard, ArcanaCard, MetaSettings};
 use crate::rng::SeededRngSet;
 use crate::room::director::RunDirector;
-use crate::room::layout::{DoorReward, ExitDoor, ObstacleRect, RoomKind, RoomTemplate};
+use crate::room::layout::{BiomeId, DoorReward, ExitDoor, ObstacleRect, RoomKind, RoomTemplate};
 use crate::save::{MetaSave, RunSave, SAVE_SCHEMA_VERSION};
 use crate::state::{GameStateStack, Overlay, RunFlow};
 
@@ -51,6 +51,8 @@ pub enum EnemyKind {
     BlackGuard,
     /// 白无常 · 谢必安（Boss）：长舌远程魂符牵制
     WhiteGuard,
+    /// 河伯化身（第二区 Boss）：环形潮汐魂符 + 水浪重撞
+    RiverGod,
 }
 
 impl EnemyKind {
@@ -60,11 +62,15 @@ impl EnemyKind {
             EnemyKind::BronzeYaksha => "铜甲夜叉",
             EnemyKind::BlackGuard => "黑无常·范无救",
             EnemyKind::WhiteGuard => "白无常·谢必安",
+            EnemyKind::RiverGod => "河伯化身",
         }
     }
 
     pub fn is_boss(self) -> bool {
-        matches!(self, EnemyKind::BlackGuard | EnemyKind::WhiteGuard)
+        matches!(
+            self,
+            EnemyKind::BlackGuard | EnemyKind::WhiteGuard | EnemyKind::RiverGod
+        )
     }
 }
 
@@ -622,12 +628,18 @@ impl CombatSandbox {
                 self.doors_unlocked = true;
                 self.doors = self.director.generate_doors(&mut self.rng);
             }
-            RoomKind::Boss => {
-                let p_black = self.current_room.enemy_spawns[0];
-                let p_white = self.current_room.enemy_spawns[1];
-                self.spawn_enemy(EnemyKind::BlackGuard, p_black, 1.0);
-                self.spawn_enemy(EnemyKind::WhiteGuard, p_white, 1.0);
-            }
+            RoomKind::Boss => match self.director.biome {
+                BiomeId::GhostMarket => {
+                    let p_black = self.current_room.enemy_spawns[0];
+                    let p_white = self.current_room.enemy_spawns[1];
+                    self.spawn_enemy(EnemyKind::BlackGuard, p_black, 1.0);
+                    self.spawn_enemy(EnemyKind::WhiteGuard, p_white, 1.0);
+                }
+                BiomeId::BloodRiver => {
+                    let p_boss = self.current_room.enemy_spawns[0];
+                    self.spawn_enemy(EnemyKind::RiverGod, p_boss, 1.0);
+                }
+            },
         }
 
         vec![CombatEvent::RoomEntered {
@@ -645,6 +657,7 @@ impl CombatSandbox {
             EnemyKind::BronzeYaksha => (23.0, 92.0 * scale * oath, Some(Armor::new(62.0 * scale * oath))),
             EnemyKind::BlackGuard => (28.0, 290.0 * oath, Some(Armor::new(140.0 * oath))),
             EnemyKind::WhiteGuard => (24.0, 250.0 * oath, Some(Armor::new(105.0 * oath))),
+            EnemyKind::RiverGod => (34.0, 420.0 * oath, Some(Armor::new(190.0 * oath))),
         };
         self.enemies.push(Enemy {
             id,
@@ -717,7 +730,23 @@ impl CombatSandbox {
             return Vec::new();
         }
         let door = self.doors[door_idx].clone();
-        self.current_room = self.director.advance_to(door.reward, door.next_kind, &mut self.rng);
+        if door.reward == DoorReward::NextBiome {
+            self.director.enter_biome(BiomeId::BloodRiver);
+            self.current_room = self.director.pick_template(RoomKind::Combat, &mut self.rng);
+        } else {
+            self.current_room = self
+                .director
+                .advance_to(door.reward, door.next_kind, &mut self.rng);
+        }
+        self.setup_current_room()
+    }
+
+    pub fn jump_to_biome(&mut self, biome: BiomeId, kind: RoomKind) -> Vec<CombatEvent> {
+        self.director.enter_biome(biome);
+        if kind == RoomKind::Boss {
+            self.director.depth = self.director.total_rooms;
+        }
+        self.current_room = self.director.pick_template(kind, &mut self.rng);
         self.setup_current_room()
     }
 
@@ -963,8 +992,26 @@ impl CombatSandbox {
         if self.enemies.is_empty() && !self.room_reward_granted {
             self.room_reward_granted = true;
             if self.current_room.kind == RoomKind::Boss {
-                self.finish_run(true);
-                return events;
+                if self.director.biome == BiomeId::GhostMarket {
+                    self.facts.set_flag("cleared_biome_1");
+                    self.save_dirty_meta = true;
+                    self.save_dirty_run = true;
+                    self.doors_unlocked = true;
+                    self.doors = vec![ExitDoor {
+                        index: 0,
+                        pos: Vec2::new(0.0, 268.0),
+                        reward: DoorReward::NextBiome,
+                        next_kind: RoomKind::Combat,
+                    }];
+                    events.push(CombatEvent::RoomCleared {
+                        room_name: self.current_room.name.clone(),
+                        reward: DoorReward::NextBiome,
+                    });
+                    return events;
+                } else {
+                    self.finish_run(true);
+                    return events;
+                }
             }
             if matches!(self.current_room.kind, RoomKind::Combat | RoomKind::Elite) {
                 let reward = self.director.current_reward;
@@ -1012,7 +1059,8 @@ impl CombatSandbox {
 
         if victory {
             self.facts.set_flag("cleared_biome_1");
-            self.settlement_reason = "已通过黑白无常查验，鬼市灯街通行无阻！".into();
+            self.facts.set_flag("cleared_biome_2");
+            self.settlement_reason = "已斩破河伯化身，鬼市灯街与奈何血河全数贯通！".into();
         } else {
             self.facts.inc_counter("death_count", 1);
             self.meta_settings.record_death();
@@ -1840,6 +1888,7 @@ impl CombatSandbox {
                         EnemyKind::BronzeYaksha => (110.0, 210.0, 0.65),
                         EnemyKind::BlackGuard => (128.0, 240.0, 0.55),
                         EnemyKind::WhiteGuard => (95.0, 390.0, 0.58),
+                        EnemyKind::RiverGod => (108.0, 360.0, 0.62),
                     };
                     if enemy.kind == EnemyKind::WhiteGuard && dist < 170.0 {
                         enemy.pos -= dir_to_player * speed * 0.6 * slow_mul * FIXED_DT;
@@ -1855,7 +1904,13 @@ impl CombatSandbox {
                 }
                 EnemyAiState::Windup => {
                     enemy.state_timer -= FIXED_DT;
-                    if matches!(enemy.kind, EnemyKind::BronzeYaksha | EnemyKind::BlackGuard | EnemyKind::WhiteGuard) {
+                    if matches!(
+                        enemy.kind,
+                        EnemyKind::BronzeYaksha
+                            | EnemyKind::BlackGuard
+                            | EnemyKind::WhiteGuard
+                            | EnemyKind::RiverGod
+                    ) {
                         enemy.facing = dir_to_player;
                     }
                     if enemy.state_timer <= 0.0 {
@@ -1865,11 +1920,27 @@ impl CombatSandbox {
                             EnemyKind::BronzeYaksha => 0.34,
                             EnemyKind::BlackGuard => 0.36,
                             EnemyKind::WhiteGuard => 0.22,
+                            EnemyKind::RiverGod => 0.42,
                         };
                     }
                 }
                 EnemyAiState::Attack => {
                     enemy.state_timer -= FIXED_DT;
+                    if enemy.kind == EnemyKind::RiverGod && !enemy.ranged_shot_done {
+                        enemy.ranged_shot_done = true;
+                        let base_angle = enemy.facing.to_angle();
+                        for i in 0..6 {
+                            let angle = base_angle + (i as f32) * (std::f32::consts::TAU / 6.0);
+                            let d = Vec2::from_angle(angle);
+                            new_projectiles.push(Projectile {
+                                pos: enemy.pos + d * 32.0,
+                                vel: d * 265.0,
+                                radius: 11.0,
+                                damage: 15.0,
+                                life: 2.6,
+                            });
+                        }
+                    }
                     if enemy.kind == EnemyKind::WhiteGuard {
                         if !enemy.ranged_shot_done {
                             enemy.ranged_shot_done = true;
@@ -1890,6 +1961,7 @@ impl CombatSandbox {
                             EnemyKind::BronzeYaksha => 440.0,
                             EnemyKind::BlackGuard => 500.0,
                             EnemyKind::WhiteGuard => 0.0,
+                            EnemyKind::RiverGod => 380.0,
                         };
                         enemy.pos += enemy.facing * attack_speed * slow_mul * FIXED_DT;
 
@@ -1902,6 +1974,7 @@ impl CombatSandbox {
                                     EnemyKind::BronzeYaksha => 18.0,
                                     EnemyKind::BlackGuard => 22.0,
                                     EnemyKind::WhiteGuard => 0.0,
+                                    EnemyKind::RiverGod => 24.0,
                                 };
                                 let dmg = base_dmg * (1.0 - self.meta_settings.damage_reduction());
                                 self.player.hp = (self.player.hp - dmg).max(0.0);
@@ -1920,6 +1993,7 @@ impl CombatSandbox {
                             EnemyKind::BronzeYaksha => 0.65,
                             EnemyKind::BlackGuard => 0.58,
                             EnemyKind::WhiteGuard => 0.85,
+                            EnemyKind::RiverGod => 0.72,
                         };
                     }
                 }
@@ -2085,6 +2159,28 @@ fn apply_damage(enemy: &mut Enemy, damage: f32, knockback: Vec2, heavy: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_wuchang_opens_blood_river_and_hebo_wins() {
+        let mut s = CombatSandbox::new(77);
+        let _ = s.jump_to_biome(BiomeId::GhostMarket, RoomKind::Boss);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert!(s.facts.has_flag("cleared_biome_1"));
+        assert!(s.doors_unlocked);
+        assert_eq!(s.doors[0].reward, DoorReward::NextBiome);
+
+        let _ = s.enter_door(0);
+        assert_eq!(s.director.biome, BiomeId::BloodRiver);
+
+        let _ = s.jump_to_biome(BiomeId::BloodRiver, RoomKind::Boss);
+        assert_eq!(s.enemies[0].kind, EnemyKind::RiverGod);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert_eq!(s.state_stack.flow, RunFlow::Settlement);
+        assert!(s.settlement_victory);
+        assert!(s.facts.has_flag("cleared_biome_2"));
+    }
 
     #[test]
     fn zhongkui_special_pulls_enemy_and_applies_vulnerable() {
