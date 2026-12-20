@@ -33,12 +33,13 @@ struct PendingInputs {
     special_pressed: bool,
     cast_pressed: bool,
     dash_pressed: bool,
+    hex_pressed: bool,
 }
 
 #[derive(Resource)]
-struct ViewState {
+pub struct ViewState {
     shake_intensity: f32,
-    show_hitbox: bool,
+    pub show_hitbox: bool,
 }
 
 impl Default for ViewState {
@@ -86,6 +87,9 @@ struct HudHpFill;
 
 #[derive(Component)]
 struct HudMagickFill;
+
+#[derive(Component)]
+struct HudHexFill;
 
 #[derive(Component)]
 struct HudStatsText;
@@ -165,6 +169,30 @@ fn setup_hud(mut commands: Commands) {
                     ));
                 });
 
+            // Hex 充能条
+            parent
+                .spawn((
+                    Node {
+                        width: Val::Px(160.0),
+                        height: Val::Px(6.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.11, 0.11, 0.12, 0.10)),
+                    BorderColor(GOLD_ARMOR),
+                ))
+                .with_children(|bar| {
+                    bar.spawn((
+                        HudHexFill,
+                        Node {
+                            width: Val::Percent(0.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        },
+                        BackgroundColor(GOLD_ARMOR),
+                    ));
+                });
+
             parent.spawn((
                 HudStatsText,
                 Text::new("Wave 1 | Kills 0"),
@@ -185,10 +213,10 @@ fn setup_hud(mut commands: Commands) {
             ..default()
         },
         Text::new(
-            "WASD Move | LMB/J Attack (Hold: Omega) | RMB/K Special (Hold: Omega) | Q/E Cast | Space/Shift Dash (Hold: Sprint) | R Reset | H Hitbox",
+            "WASD Move | LMB/J Attack | RMB/K Special | Q/E Cast | Space/Shift Dash/Sprint | F Hex | F1 Debug | F2 Draft | R Reset | H Hitbox",
         ),
         TextFont {
-            font_size: 13.0,
+            font_size: 12.5,
             ..default()
         },
         TextColor(INK_MID),
@@ -217,6 +245,9 @@ fn capture_input(
     {
         pending.dash_pressed = true;
     }
+    if keys.just_pressed(KeyCode::KeyF) {
+        pending.hex_pressed = true;
+    }
     if keys.just_pressed(KeyCode::KeyR) {
         sandbox.0.reset();
     }
@@ -236,6 +267,11 @@ fn step_sandbox(
     mut view: ResMut<ViewState>,
     mut vfx_rng: ResMut<VfxRng>,
 ) {
+    // 赐福三选一覆盖栈激活时冻结战斗模拟
+    if sandbox.0.draft_pending {
+        return;
+    }
+
     let mut move_dir = Vec2::ZERO;
     if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
         move_dir.y += 1.0;
@@ -274,12 +310,14 @@ fn step_sandbox(
         dash_held: keys.pressed(KeyCode::Space)
             || keys.pressed(KeyCode::ShiftLeft)
             || keys.pressed(KeyCode::ShiftRight),
+        hex_pressed: pending.hex_pressed,
     };
 
     pending.attack_pressed = false;
     pending.special_pressed = false;
     pending.cast_pressed = false;
     pending.dash_pressed = false;
+    pending.hex_pressed = false;
 
     let events = sandbox.0.tick(frame_input);
 
@@ -336,6 +374,7 @@ fn handle_combat_event(
             damage,
             armored,
             heavy,
+            crit,
             ..
         } => {
             view.shake_intensity = view.shake_intensity.max(if heavy { 6.5 } else { 2.8 });
@@ -344,21 +383,26 @@ fn handle_combat_event(
                 pos,
                 dir,
                 if heavy { 10 } else { 5 },
-                if armored { GOLD_ARMOR } else { INK_DEEP },
+                if armored { GOLD_ARMOR } else if crit { VERMILION } else { INK_DEEP },
                 vfx_rng,
             );
             let jitter_x: f32 = vfx_rng.0.gen_range(-14.0..14.0);
+            let label = if crit {
+                format!("{:.0}!", damage)
+            } else {
+                format!("{:.0}", damage)
+            };
             commands.spawn((
                 FloatingText {
                     vel: Vec2::new(jitter_x, 68.0),
                     life: 0.55,
                 },
-                Text2d::new(format!("{:.0}", damage)),
+                Text2d::new(label),
                 TextFont {
-                    font_size: if heavy { 22.0 } else { 16.0 },
+                    font_size: if crit { 25.0 } else if heavy { 22.0 } else { 16.0 },
                     ..default()
                 },
-                TextColor(if armored { GOLD_ARMOR } else if heavy { VERMILION } else { INK_DEEP }),
+                TextColor(if armored { GOLD_ARMOR } else if heavy || crit { VERMILION } else { INK_DEEP }),
                 Transform::from_translation((pos + Vec2::new(0.0, 26.0)).extend(20.0)),
             ));
         }
@@ -401,6 +445,39 @@ fn handle_combat_event(
         }
         CombatEvent::CastPlaced { pos, .. } => {
             spawn_ink_burst(commands, pos, Vec2::ZERO, 12, JADE_MAGICK, vfx_rng);
+        }
+        CombatEvent::HexCast { pos, .. } => {
+            view.shake_intensity = view.shake_intensity.max(14.0);
+            spawn_ink_burst(commands, pos, Vec2::ZERO, 36, INK_DEEP, vfx_rng);
+            spawn_ink_burst(commands, pos, Vec2::ZERO, 18, GOLD_ARMOR, vfx_rng);
+            commands.spawn((
+                FloatingText {
+                    vel: Vec2::new(0.0, 38.0),
+                    life: 1.0,
+                },
+                Text2d::new("玄墨归寂!"),
+                TextFont {
+                    font_size: 32.0,
+                    ..default()
+                },
+                TextColor(INK_DEEP),
+                Transform::from_translation((pos + Vec2::new(0.0, 56.0)).extend(32.0)),
+            ));
+        }
+        CombatEvent::WaveCleared { wave } => {
+            commands.spawn((
+                FloatingText {
+                    vel: Vec2::new(0.0, 22.0),
+                    life: 1.1,
+                },
+                Text2d::new(format!("第 {} 波肃清", wave)),
+                TextFont {
+                    font_size: 24.0,
+                    ..default()
+                },
+                TextColor(JADE_MAGICK),
+                Transform::from_translation(Vec3::new(0.0, 140.0, 30.0)),
+            ));
         }
         CombatEvent::WaveSpawned { wave } => {
             commands.spawn((
@@ -524,8 +601,9 @@ fn update_camera_shake(
 
 fn update_hud(
     sandbox: Res<SandboxRes>,
-    mut hp_q: Query<&mut Node, (With<HudHpFill>, Without<HudMagickFill>)>,
-    mut mp_q: Query<&mut Node, (With<HudMagickFill>, Without<HudHpFill>)>,
+    mut hp_q: Query<&mut Node, (With<HudHpFill>, Without<HudMagickFill>, Without<HudHexFill>)>,
+    mut mp_q: Query<&mut Node, (With<HudMagickFill>, Without<HudHpFill>, Without<HudHexFill>)>,
+    mut hex_q: Query<&mut Node, (With<HudHexFill>, Without<HudHpFill>, Without<HudMagickFill>)>,
     mut text_q: Query<&mut Text, With<HudStatsText>>,
 ) {
     let p = &sandbox.0.player;
@@ -535,8 +613,13 @@ fn update_hud(
     if let Ok(mut node) = mp_q.get_single_mut() {
         node.width = Val::Percent((p.magick / p.max_magick * 100.0).clamp(0.0, 100.0));
     }
+    if let Ok(mut node) = hex_q.get_single_mut() {
+        node.width = Val::Percent((p.hex_charge / p.hex_max_charge * 100.0).clamp(0.0, 100.0));
+    }
     if let Ok(mut text) = text_q.get_single_mut() {
-        let state_label = if p.sprinting {
+        let state_label = if sandbox.0.draft_pending {
+            "Boon Draft"
+        } else if p.sprinting {
             "Sprint"
         } else if p.charge_time > 0.08 {
             "Charging Omega"
@@ -554,14 +637,18 @@ fn update_hud(
         } else {
             "Idle"
         };
+        let hex_ready = if p.hex_charge >= p.hex_max_charge {
+            " | HEX READY [F]"
+        } else {
+            ""
+        };
         text.0 = format!(
-            "Wave {} | Kills {} | Enemies {} | {} | HP {:.0}/{:.0}",
+            "Wave {} | Kills {} | Boons {} | {}{}",
             sandbox.0.wave,
             sandbox.0.kills,
-            sandbox.0.enemies.len(),
+            sandbox.0.boons.owned.len(),
             state_label,
-            p.hp,
-            p.max_hp
+            hex_ready
         );
     }
 }

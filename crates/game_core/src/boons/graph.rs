@@ -1,0 +1,187 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BoonSlot {
+    Attack,
+    Special,
+    Cast,
+    Sprint,
+    MagickRegen,
+    Passive,
+}
+
+impl BoonSlot {
+    pub fn is_core(self) -> bool {
+        !matches!(self, BoonSlot::Passive)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BoonTier {
+    Core,
+    Support,
+    Infusion,
+    Duo,
+    Legendary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum BoonRarity {
+    Common = 0,
+    Rare = 1,
+    Epic = 2,
+    Heroic = 3,
+}
+
+impl BoonRarity {
+    pub fn multiplier(self) -> f32 {
+        match self {
+            BoonRarity::Common => 1.0,
+            BoonRarity::Rare => 1.25,
+            BoonRarity::Epic => 1.55,
+            BoonRarity::Heroic => 1.9,
+        }
+    }
+
+    pub fn upgrade(self) -> Self {
+        match self {
+            BoonRarity::Common => BoonRarity::Rare,
+            BoonRarity::Rare => BoonRarity::Epic,
+            BoonRarity::Epic | BoonRarity::Heroic => BoonRarity::Heroic,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BoonRarity::Common => "凡品",
+            BoonRarity::Rare => "良品",
+            BoonRarity::Epic => "极品",
+            BoonRarity::Heroic => "绝品",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum BoonPrereq {
+    HasBoon(String),
+    HasAnyInGod(String),
+    HasElementCount { element: String, min: u32 },
+    All(Vec<BoonPrereq>),
+    Any(Vec<BoonPrereq>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoonDef {
+    pub id: String,
+    pub name: String,
+    pub god: String,
+    pub slot: BoonSlot,
+    pub tier: BoonTier,
+    pub element: String,
+    pub summary: String,
+    pub prereq: Option<BoonPrereq>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnedBoon {
+    pub id: String,
+    pub slot: BoonSlot,
+    pub god: String,
+    pub element: String,
+    pub rarity: BoonRarity,
+}
+
+/// 玩家当前局内的赐福构筑
+#[derive(Debug, Clone, Default)]
+pub struct BoonLoadout {
+    pub max_gods: usize,
+    pub owned: Vec<OwnedBoon>,
+}
+
+impl BoonLoadout {
+    pub fn new(max_gods: usize) -> Self {
+        Self {
+            max_gods,
+            owned: Vec::new(),
+        }
+    }
+
+    pub fn has_boon(&self, id: &str) -> bool {
+        self.owned.iter().any(|b| b.id == id)
+    }
+
+    pub fn rarity_of(&self, id: &str) -> Option<BoonRarity> {
+        self.owned.iter().find(|b| b.id == id).map(|b| b.rarity)
+    }
+
+    pub fn core_in_slot(&self, slot: BoonSlot) -> Option<&OwnedBoon> {
+        if !slot.is_core() {
+            return None;
+        }
+        self.owned.iter().find(|b| b.slot == slot)
+    }
+
+    pub fn active_gods(&self) -> HashSet<&str> {
+        self.owned.iter().map(|b| b.god.as_str()).collect()
+    }
+
+    pub fn element_counts(&self) -> HashMap<&str, u32> {
+        let mut map = HashMap::new();
+        for b in &self.owned {
+            *map.entry(b.element.as_str()).or_insert(0) += 1;
+        }
+        map
+    }
+
+    pub fn can_accept_god(&self, god: &str) -> bool {
+        if god == "duo" {
+            return true;
+        }
+        let gods = self.active_gods();
+        gods.contains(god) || gods.len() < self.max_gods
+    }
+
+    pub fn meets_prereq(&self, prereq: &BoonPrereq) -> bool {
+        match prereq {
+            BoonPrereq::HasBoon(id) => self.has_boon(id),
+            BoonPrereq::HasAnyInGod(god) => self.owned.iter().any(|b| b.god == *god),
+            BoonPrereq::HasElementCount { element, min } => {
+                self.element_counts().get(element.as_str()).copied().unwrap_or(0) >= *min
+            }
+            BoonPrereq::All(list) => list.iter().all(|p| self.meets_prereq(p)),
+            BoonPrereq::Any(list) => list.iter().any(|p| self.meets_prereq(p)),
+        }
+    }
+
+    /// 装备赐福：若为核心槽位且已有赐福，则替换原槽位（支持升阶稀有度）
+    pub fn equip(&mut self, def: &BoonDef, rarity: BoonRarity) -> Option<OwnedBoon> {
+        let mut final_rarity = rarity;
+        let replaced = if def.slot.is_core() {
+            if let Some(idx) = self.owned.iter().position(|b| b.slot == def.slot) {
+                let old = self.owned.remove(idx);
+                // 替换核心槽位时自动保底并升一级稀有度
+                final_rarity = final_rarity.max(old.rarity.upgrade());
+                Some(old)
+            } else {
+                None
+            }
+        } else {
+            // 同 ID 被动不重复堆叠，仅提升稀有度
+            if let Some(existing) = self.owned.iter_mut().find(|b| b.id == def.id) {
+                existing.rarity = existing.rarity.max(rarity);
+                return None;
+            }
+            None
+        };
+
+        self.owned.push(OwnedBoon {
+            id: def.id.clone(),
+            slot: def.slot,
+            god: def.god.clone(),
+            element: def.element.clone(),
+            rarity: final_rarity,
+        });
+        replaced
+    }
+}

@@ -1,9 +1,14 @@
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use crate::action::{can_cancel, next_combo_attack, ActionFrameData, ActionInput, ActionKind, ActionPhase, InputBuffer};
+use crate::boons::catalog::default_boon_catalog;
+use crate::boons::draft::{generate_draft, DraftOption};
+use crate::boons::graph::{BoonDef, BoonLoadout, BoonRarity};
 use crate::combat::armor::Armor;
+use crate::combat::context::{DamageContext, DamageTraceStep, SourceKind};
+use crate::combat::pipeline::{resolve_damage, DamageModifier};
 use crate::rng::SeededRngSet;
 use rand::Rng;
 
@@ -22,6 +27,7 @@ pub struct FrameInput {
     pub cast_pressed: bool,
     pub dash_pressed: bool,
     pub dash_held: bool,
+    pub hex_pressed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,18 +89,21 @@ pub struct Player {
     pub max_hp: f32,
     pub magick: f32,
     pub max_magick: f32,
+    /// Hex（玄墨归寂）充能值，消耗法力自动充能，满 100 可释放
+    pub hex_charge: f32,
+    pub hex_max_charge: f32,
     pub sprinting: bool,
     pub combo_step: u8,
     pub combo_reset_timer: f32,
     pub action: Option<ActiveAction>,
     pub input_buffer: InputBuffer,
     pub flash_timer: f32,
-    /// 长按蓄力计时（> 0 表示正在蓄力）
     pub charge_time: f32,
     pub charging_special: bool,
     pub cast_cooldown: f32,
     pub dash_cooldown: f32,
     pub invuln_timer: f32,
+    pub dash_attack_buff: bool,
 }
 
 impl Default for Player {
@@ -108,6 +117,8 @@ impl Default for Player {
             max_hp: 100.0,
             magick: 100.0,
             max_magick: 100.0,
+            hex_charge: 0.0,
+            hex_max_charge: 100.0,
             sprinting: false,
             combo_step: 0,
             combo_reset_timer: 0.0,
@@ -119,6 +130,7 @@ impl Default for Player {
             cast_cooldown: 0.0,
             dash_cooldown: 0.0,
             invuln_timer: 0.0,
+            dash_attack_buff: false,
         }
     }
 }
@@ -135,7 +147,7 @@ impl Player {
     }
 }
 
-/// 逻辑层向表现层输出的只读事件通知（音效、粒子、震屏、飘字）
+/// 逻辑层向表现层输出的只读事件通知
 #[derive(Debug, Clone)]
 pub enum CombatEvent {
     ActionStarted { kind: ActionKind, pos: Vec2, dir: Vec2 },
@@ -146,12 +158,23 @@ pub enum CombatEvent {
         damage: f32,
         armored: bool,
         heavy: bool,
+        crit: bool,
     },
     ArmorBreak { enemy_id: u32, pos: Vec2 },
     EnemyKilled { enemy_id: u32, kind: EnemyKind, pos: Vec2 },
     PlayerHit { pos: Vec2, damage: f32 },
     CastPlaced { pos: Vec2, radius: f32 },
+    HexCast { pos: Vec2, radius: f32 },
     WaveSpawned { wave: u32 },
+    WaveCleared { wave: u32 },
+}
+
+#[derive(Debug, Clone)]
+pub struct DamageLogEntry {
+    pub source: SourceKind,
+    pub total: f32,
+    pub crit: bool,
+    pub steps: Vec<DamageTraceStep>,
 }
 
 pub struct CombatSandbox {
@@ -164,6 +187,15 @@ pub struct CombatSandbox {
     pub next_enemy_id: u32,
     pub wave_respawn_timer: f32,
     pub rng: SeededRngSet,
+    // Stage 2: 赐福构筑 & Hex & 伤害溯源 & Debug 开关
+    pub catalog: Vec<BoonDef>,
+    pub boons: BoonLoadout,
+    pub draft_options: Vec<DraftOption>,
+    pub draft_pending: bool,
+    pub rerolls_left: u32,
+    pub damage_logs: VecDeque<DamageLogEntry>,
+    pub god_mode: bool,
+    pub infinite_magick: bool,
 }
 
 impl CombatSandbox {
@@ -182,6 +214,14 @@ impl CombatSandbox {
             next_enemy_id: 1,
             wave_respawn_timer: 0.0,
             rng: SeededRngSet::from_seed(seed),
+            catalog: default_boon_catalog(),
+            boons: BoonLoadout::new(4),
+            draft_options: Vec::new(),
+            draft_pending: false,
+            rerolls_left: 3,
+            damage_logs: VecDeque::with_capacity(24),
+            god_mode: false,
+            infinite_magick: false,
         };
         s.spawn_next_wave();
         s
@@ -195,13 +235,54 @@ impl CombatSandbox {
         self.wave = 0;
         self.kills = 0;
         self.wave_respawn_timer = 0.0;
+        self.boons = BoonLoadout::new(4);
+        self.draft_options.clear();
+        self.draft_pending = false;
+        self.rerolls_left = 3;
+        self.damage_logs.clear();
         self.spawn_next_wave();
+    }
+
+    pub fn open_boon_draft(&mut self) {
+        self.draft_options = generate_draft(&self.catalog, &self.boons, &mut self.rng, 3);
+        self.draft_pending = !self.draft_options.is_empty();
+    }
+
+    pub fn reroll_draft(&mut self) {
+        if self.rerolls_left > 0 {
+            self.rerolls_left -= 1;
+            self.draft_options = generate_draft(&self.catalog, &self.boons, &mut self.rng, 3);
+        }
+    }
+
+    pub fn pick_draft(&mut self, index: usize) -> bool {
+        if index >= self.draft_options.len() {
+            return false;
+        }
+        let chosen = self.draft_options.remove(index);
+        self.boons.equip(&chosen.boon, chosen.rarity);
+        self.draft_options.clear();
+        self.draft_pending = false;
+        true
+    }
+
+    pub fn grant_boon_by_id(&mut self, id: &str, rarity: BoonRarity) -> bool {
+        if let Some(def) = self.catalog.iter().find(|b| b.id == id).cloned() {
+            self.boons.equip(&def, rarity);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn spawn_next_wave(&mut self) -> Vec<CombatEvent> {
         self.wave += 1;
         let grunt_count = 2 + (self.wave.min(4) as usize);
-        let armored_count = if self.wave >= 1 { 1 + ((self.wave - 1) / 2).min(2) as usize } else { 0 };
+        let armored_count = if self.wave >= 1 {
+            1 + ((self.wave - 1) / 2).min(2) as usize
+        } else {
+            0
+        };
 
         for _ in 0..grunt_count {
             let id = self.alloc_id();
@@ -213,8 +294,8 @@ impl CombatSandbox {
                 vel: Vec2::ZERO,
                 facing: -pos.normalize_or_zero(),
                 radius: 17.0,
-                hp: 55.0 + (self.wave as f32 - 1.0) * 8.0,
-                max_hp: 55.0 + (self.wave as f32 - 1.0) * 8.0,
+                hp: 55.0 + (self.wave as f32 - 1.0) * 10.0,
+                max_hp: 55.0 + (self.wave as f32 - 1.0) * 10.0,
                 armor: None,
                 ai_state: EnemyAiState::Chase,
                 state_timer: 0.0,
@@ -227,7 +308,7 @@ impl CombatSandbox {
         for _ in 0..armored_count {
             let id = self.alloc_id();
             let pos = self.pick_spawn_pos();
-            let armor_max = 60.0 + (self.wave as f32 - 1.0) * 15.0;
+            let armor_max = 60.0 + (self.wave as f32 - 1.0) * 16.0;
             self.enemies.push(Enemy {
                 id,
                 kind: EnemyKind::ArmoredCharger,
@@ -235,8 +316,8 @@ impl CombatSandbox {
                 vel: Vec2::ZERO,
                 facing: -pos.normalize_or_zero(),
                 radius: 23.0,
-                hp: 95.0 + (self.wave as f32 - 1.0) * 18.0,
-                max_hp: 95.0 + (self.wave as f32 - 1.0) * 18.0,
+                hp: 95.0 + (self.wave as f32 - 1.0) * 20.0,
+                max_hp: 95.0 + (self.wave as f32 - 1.0) * 20.0,
                 armor: Some(Armor::new(armor_max)),
                 ai_state: EnemyAiState::Chase,
                 state_timer: 0.0,
@@ -257,8 +338,14 @@ impl CombatSandbox {
 
     fn pick_spawn_pos(&mut self) -> Vec2 {
         for _ in 0..16 {
-            let x = self.rng.enemy.gen_range(-(ARENA_HALF_W - 60.0)..(ARENA_HALF_W - 60.0));
-            let y = self.rng.enemy.gen_range(-(ARENA_HALF_H - 60.0)..(ARENA_HALF_H - 60.0));
+            let x = self
+                .rng
+                .enemy
+                .gen_range(-(ARENA_HALF_W - 60.0)..(ARENA_HALF_W - 60.0));
+            let y = self
+                .rng
+                .enemy
+                .gen_range(-(ARENA_HALF_H - 60.0)..(ARENA_HALF_H - 60.0));
             let candidate = Vec2::new(x, y);
             if candidate.distance(self.player.pos) > 180.0 {
                 return candidate;
@@ -267,27 +354,149 @@ impl CombatSandbox {
         Vec2::new(ARENA_HALF_W - 90.0, 0.0)
     }
 
-    /// 60Hz 固定时间步推进；返回只读事件通知
+    fn spend_magick(&mut self, amount: f32) {
+        if self.infinite_magick {
+            self.player.magick = self.player.max_magick;
+        } else {
+            self.player.magick = (self.player.magick - amount).max(0.0);
+        }
+        // 耗蓝自动为 Hex 大招充能（哈迪斯 2 机制）
+        self.player.hex_charge = (self.player.hex_charge + amount * 1.4).min(self.player.hex_max_charge);
+    }
+
+    fn omega_cost(&self) -> f32 {
+        if self.boons.has_boon("duo_tempest_seal") {
+            Self::OMEGA_MAGICK_COST * 0.65
+        } else {
+            Self::OMEGA_MAGICK_COST
+        }
+    }
+
+    /// 根据当前赐福构筑，走五阶段管线计算伤害并记录溯源 Trace
+    fn compute_damage(
+        &mut self,
+        source_kind: SourceKind,
+        base: f32,
+        target_armored: bool,
+        target_in_cast: bool,
+    ) -> (f32, bool) {
+        let mut ctx = DamageContext::new(source_kind, base, 0);
+        ctx.target_armored = target_armored;
+        ctx.target_in_cast = target_in_cast;
+
+        let mut mods = Vec::new();
+
+        if self.boons.has_boon("duo_tempest_seal") {
+            mods.push(DamageModifier::base_flat("duo_tempest_seal", 10.0));
+        }
+
+        match source_kind {
+            SourceKind::Primary | SourceKind::Omega => {
+                if let Some(r) = self.boons.rarity_of("cinnabar_attack") {
+                    mods.push(DamageModifier::additive_pct("cinnabar_attack", 0.40 * r.multiplier()));
+                }
+                if let Some(r) = self.boons.rarity_of("azure_attack") {
+                    mods.push(DamageModifier::additive_pct("azure_attack", 0.28 * r.multiplier()));
+                }
+                if self.player.dash_attack_buff && self.boons.has_boon("cinnabar_sprint") {
+                    let r = self.boons.rarity_of("cinnabar_sprint").unwrap();
+                    mods.push(DamageModifier::additive_pct("cinnabar_sprint_buff", 0.35 * r.multiplier()));
+                }
+            }
+            SourceKind::Special => {
+                if let Some(r) = self.boons.rarity_of("cinnabar_special") {
+                    mods.push(DamageModifier::additive_pct("cinnabar_special", 0.50 * r.multiplier()));
+                }
+                if let Some(r) = self.boons.rarity_of("azure_special") {
+                    mods.push(DamageModifier::additive_pct("azure_special", 0.35 * r.multiplier()));
+                }
+            }
+            SourceKind::Cast => {
+                if let Some(r) = self.boons.rarity_of("cinnabar_cast") {
+                    mods.push(DamageModifier::additive_pct("cinnabar_cast", 0.70 * r.multiplier()));
+                }
+            }
+            SourceKind::Hex | SourceKind::Sprint | SourceKind::Proc => {}
+        }
+
+        if matches!(source_kind, SourceKind::Omega) {
+            if let Some(r) = self.boons.rarity_of("azure_omega") {
+                mods.push(DamageModifier::additive_pct("azure_omega", 0.45 * r.multiplier()));
+            }
+        }
+
+        if target_armored {
+            if let Some(r) = self.boons.rarity_of("cinnabar_armor_shred") {
+                mods.push(DamageModifier::additive_pct("cinnabar_armor_shred", 0.35 * r.multiplier()));
+            }
+        }
+
+        if self.boons.has_boon("cinnabar_infusion") {
+            mods.push(DamageModifier::mult("cinnabar_infusion", 1.20));
+        }
+        if self.boons.has_boon("legendary_ink_sovereign") {
+            mods.push(DamageModifier::mult("legendary_ink_sovereign", 1.30));
+        }
+        if target_in_cast && self.boons.has_boon("duo_crimson_mist") {
+            mods.push(DamageModifier::final_mult("duo_crimson_mist", 1.35));
+        }
+
+        // 暴击判定（使用确定性逻辑 RNG）
+        if let Some(r) = self.boons.rarity_of("cinnabar_crit") {
+            let chance = (0.22 * r.multiplier()).min(0.65);
+            if self.rng.enemy.gen::<f32>() < chance {
+                ctx.is_crit = true;
+                mods.push(DamageModifier::final_mult("cinnabar_crit", 1.60));
+            }
+        }
+
+        let total = resolve_damage(&mut ctx, &mods);
+
+        if self.damage_logs.len() >= 18 {
+            self.damage_logs.pop_front();
+        }
+        self.damage_logs.push_back(DamageLogEntry {
+            source: source_kind,
+            total,
+            crit: ctx.is_crit,
+            steps: ctx.trace,
+        });
+
+        (total, ctx.is_crit)
+    }
+
     pub fn tick(&mut self, input: FrameInput) -> Vec<CombatEvent> {
         let mut events = Vec::new();
 
-        // Hitstop：受击停顿期间冻结实体模拟，但仍保留输入缓冲写入
         if input.attack_pressed {
-            self.player.input_buffer.push(ActionInput::Attack, InputBuffer::DEFAULT_FRAMES);
+            self.player
+                .input_buffer
+                .push(ActionInput::Attack, InputBuffer::DEFAULT_FRAMES);
         }
         if input.special_pressed {
-            self.player.input_buffer.push(ActionInput::Special, InputBuffer::DEFAULT_FRAMES);
+            self.player
+                .input_buffer
+                .push(ActionInput::Special, InputBuffer::DEFAULT_FRAMES);
         }
         if input.cast_pressed {
-            self.player.input_buffer.push(ActionInput::Cast, InputBuffer::DEFAULT_FRAMES);
+            self.player
+                .input_buffer
+                .push(ActionInput::Cast, InputBuffer::DEFAULT_FRAMES);
         }
         if input.dash_pressed {
-            self.player.input_buffer.push(ActionInput::Dash, InputBuffer::DEFAULT_FRAMES);
+            self.player
+                .input_buffer
+                .push(ActionInput::Dash, InputBuffer::DEFAULT_FRAMES);
         }
 
         if self.hitstop_frames > 0 {
             self.hitstop_frames -= 1;
             return events;
+        }
+
+        // Hex（玄墨归寂）大招释放
+        if input.hex_pressed && self.player.hex_charge >= self.player.hex_max_charge {
+            self.trigger_hex(&mut events);
         }
 
         self.tick_player(input, &mut events);
@@ -296,16 +505,82 @@ impl CombatSandbox {
         self.resolve_enemy_separation();
         self.clamp_all_entities();
 
-        // 自动清波后刷新下一波
         if self.enemies.is_empty() {
-            self.wave_respawn_timer += FIXED_DT;
-            if self.wave_respawn_timer >= 1.1 {
-                self.wave_respawn_timer = 0.0;
-                events.extend(self.spawn_next_wave());
+            if self.wave_respawn_timer == 0.0 {
+                events.push(CombatEvent::WaveCleared { wave: self.wave });
+                self.open_boon_draft();
+            }
+            if !self.draft_pending {
+                self.wave_respawn_timer += FIXED_DT;
+                if self.wave_respawn_timer >= 0.9 {
+                    self.wave_respawn_timer = 0.0;
+                    events.extend(self.spawn_next_wave());
+                }
             }
         }
 
         events
+    }
+
+    fn trigger_hex(&mut self, events: &mut Vec<CombatEvent>) {
+        self.player.hex_charge = 0.0;
+        let center = self.player.pos;
+        let radius = 290.0;
+        self.hitstop_frames = self.hitstop_frames.max(7);
+        events.push(CombatEvent::HexCast { pos: center, radius });
+
+        let mut killed_indices = Vec::new();
+        let snapshot: Vec<(usize, u32, Vec2, bool, bool)> = self
+            .enemies
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.pos.distance(center) <= radius + e.radius)
+            .map(|(i, e)| {
+                let armored = e.armor.as_ref().is_some_and(|a| a.is_active());
+                let in_cast = self
+                    .cast_zones
+                    .iter()
+                    .any(|z| e.pos.distance(z.pos) <= z.radius + e.radius);
+                (i, e.id, e.pos, armored, in_cast)
+            })
+            .collect();
+
+        for (idx, id, pos, armored, in_cast) in snapshot {
+            let (dmg, crit) = self.compute_damage(SourceKind::Hex, 110.0, armored, in_cast);
+            let dir = (pos - center).normalize_or_zero();
+            let enemy = &mut self.enemies[idx];
+            enemy.flash_timer = 0.16;
+            let (hp_dmg, was_armored, broke) = apply_damage(enemy, dmg, dir * 420.0, true);
+            if broke {
+                events.push(CombatEvent::ArmorBreak {
+                    enemy_id: id,
+                    pos: enemy.pos,
+                });
+            }
+            events.push(CombatEvent::EnemyHit {
+                enemy_id: id,
+                pos: enemy.pos,
+                dir,
+                damage: dmg,
+                armored: was_armored,
+                heavy: true,
+                crit,
+            });
+            if hp_dmg > 0.0 && enemy.hp <= 0.0 {
+                killed_indices.push(idx);
+            }
+        }
+
+        killed_indices.sort_unstable();
+        for idx in killed_indices.into_iter().rev() {
+            let e = self.enemies.swap_remove(idx);
+            self.kills += 1;
+            events.push(CombatEvent::EnemyKilled {
+                enemy_id: e.id,
+                kind: e.kind,
+                pos: e.pos,
+            });
+        }
     }
 
     fn tick_player(&mut self, input: FrameInput, events: &mut Vec<CombatEvent>) {
@@ -322,7 +597,22 @@ impl CombatSandbox {
         self.player.cast_cooldown = (self.player.cast_cooldown - FIXED_DT).max(0.0);
         self.player.dash_cooldown = (self.player.dash_cooldown - FIXED_DT).max(0.0);
         self.player.invuln_timer = (self.player.invuln_timer - FIXED_DT).max(0.0);
-        self.player.magick = (self.player.magick + 10.0 * FIXED_DT).min(self.player.max_magick);
+
+        let mut regen = 10.0;
+        if let Some(r) = self.boons.rarity_of("cinnabar_regen") {
+            regen *= 1.0 + 0.55 * r.multiplier();
+        }
+        if let Some(r) = self.boons.rarity_of("azure_regen") {
+            regen *= 1.0 + 0.75 * r.multiplier();
+        }
+        if self.player.sprinting && self.boons.has_boon("azure_sprint") {
+            regen += 12.0;
+        }
+        if self.infinite_magick {
+            self.player.magick = self.player.max_magick;
+        } else {
+            self.player.magick = (self.player.magick + regen * FIXED_DT).min(self.player.max_magick);
+        }
 
         if self.player.combo_reset_timer > 0.0 {
             self.player.combo_reset_timer -= FIXED_DT;
@@ -331,26 +621,33 @@ impl CombatSandbox {
             }
         }
 
-        // 长按蓄力 Ω 技检测（可在 idle / sprint 时蓄力）
+        let omega_cost = self.omega_cost();
         let charging_allowed = self.player.action.is_none();
-        if charging_allowed && (input.attack_held || input.special_held) && self.player.magick >= Self::OMEGA_MAGICK_COST {
+        if charging_allowed
+            && (input.attack_held || input.special_held)
+            && self.player.magick >= omega_cost
+        {
             if self.player.charge_time == 0.0 {
                 self.player.charging_special = input.special_held && !input.attack_held;
             }
             self.player.charge_time += FIXED_DT;
-        } else if self.player.charge_time >= Self::CHARGE_THRESHOLD && !input.attack_held && !input.special_held {
+        } else if self.player.charge_time >= Self::CHARGE_THRESHOLD
+            && !input.attack_held
+            && !input.special_held
+        {
             let omega = if self.player.charging_special {
                 ActionInput::OmegaSpecial
             } else {
                 ActionInput::OmegaAttack
             };
             self.player.charge_time = 0.0;
-            self.player.input_buffer.push(omega, InputBuffer::DEFAULT_FRAMES);
+            self.player
+                .input_buffer
+                .push(omega, InputBuffer::DEFAULT_FRAMES);
         } else if !input.attack_held && !input.special_held {
             self.player.charge_time = 0.0;
         }
 
-        // 检查是否可消费预输入缓冲
         let current_action = self.player.action.as_ref().map(|a| (a.kind, a.frame));
         let magick = self.player.magick;
         let cast_cd = self.player.cast_cooldown;
@@ -359,7 +656,7 @@ impl CombatSandbox {
         let consumed = self.player.input_buffer.consume_if_allowed(|next| {
             let resource_ok = match next {
                 ActionInput::Cast => magick >= Self::CAST_MAGICK_COST && cast_cd <= 0.0,
-                ActionInput::OmegaAttack | ActionInput::OmegaSpecial => magick >= Self::OMEGA_MAGICK_COST,
+                ActionInput::OmegaAttack | ActionInput::OmegaSpecial => magick >= omega_cost,
                 ActionInput::Dash => dash_cd <= 0.0,
                 _ => true,
             };
@@ -378,7 +675,6 @@ impl CombatSandbox {
             self.start_player_action(next_input, move_dir, aim_dir, events);
         }
 
-        // 执行当前动作或普通移动/奔跑
         if let Some(mut act) = self.player.action.take() {
             let data = ActionFrameData::for_kind(act.kind);
             let phase = data.phase_at(act.frame);
@@ -414,21 +710,27 @@ impl CombatSandbox {
             act.frame += 1;
             if act.frame < data.total() {
                 self.player.action = Some(act);
-            } else {
-                // 闪避结束后仍按住闪避键且在移动 -> 转入奔跑（Sprint）
-                if act.kind == ActionKind::Dash && input.dash_held && move_dir.length_squared() > 0.001 {
-                    self.player.sprinting = true;
-                }
+            } else if act.kind == ActionKind::Dash
+                && input.dash_held
+                && move_dir.length_squared() > 0.001
+            {
+                self.player.sprinting = true;
             }
         } else {
-            // 维持或退出奔跑
             if !input.dash_held || move_dir.length_squared() < 0.001 {
                 self.player.sprinting = false;
             }
+            let mut sprint_speed = 390.0;
+            if self.boons.has_boon("cinnabar_sprint") {
+                sprint_speed += 45.0;
+            }
+            if self.boons.has_boon("azure_sprint") {
+                sprint_speed += 85.0;
+            }
             let base_speed = if self.player.sprinting {
-                390.0
+                sprint_speed
             } else if self.player.charge_time > 0.08 {
-                125.0 // 蓄力时微慢步，提升手感
+                125.0
             } else {
                 265.0
             };
@@ -459,31 +761,44 @@ impl CombatSandbox {
                 (ActionKind::Special, aim_dir)
             }
             ActionInput::Cast => {
-                self.player.magick -= Self::CAST_MAGICK_COST;
+                self.spend_magick(Self::CAST_MAGICK_COST);
                 self.player.cast_cooldown = 0.35;
                 let pos = self.player.pos + aim_dir * 42.0;
+                let mut radius = 96.0;
+                let mut remaining = 3.2;
+                if let Some(r) = self.boons.rarity_of("azure_cast") {
+                    radius *= 1.0 + 0.25 * r.multiplier();
+                    remaining += 1.2;
+                }
                 self.cast_zones.push(CastZone {
                     pos,
-                    radius: 96.0,
-                    remaining: 3.2,
+                    radius,
+                    remaining,
                     tick_timer: 0.1,
                 });
-                events.push(CombatEvent::CastPlaced { pos, radius: 96.0 });
+                events.push(CombatEvent::CastPlaced { pos, radius });
                 (ActionKind::Cast, aim_dir)
             }
             ActionInput::Dash => {
                 self.player.dash_cooldown = 0.24;
                 self.player.charge_time = 0.0;
-                let d = if move_dir.length_squared() > 0.001 { move_dir } else { aim_dir };
+                self.player.dash_attack_buff = true;
+                let d = if move_dir.length_squared() > 0.001 {
+                    move_dir
+                } else {
+                    aim_dir
+                };
                 (ActionKind::Dash, d)
             }
             ActionInput::OmegaAttack => {
-                self.player.magick -= Self::OMEGA_MAGICK_COST;
+                let cost = self.omega_cost();
+                self.spend_magick(cost);
                 self.player.combo_step = 0;
                 (ActionKind::OmegaAttack, aim_dir)
             }
             ActionInput::OmegaSpecial => {
-                self.player.magick -= Self::OMEGA_MAGICK_COST;
+                let cost = self.omega_cost();
+                self.spend_magick(cost);
                 self.player.combo_step = 0;
                 (ActionKind::OmegaSpecial, aim_dir)
             }
@@ -505,13 +820,16 @@ impl CombatSandbox {
     }
 
     fn check_player_hitbox(&mut self, act: &mut ActiveAction, events: &mut Vec<CombatEvent>) {
-        let (range, min_dot, dmg, knockback, heavy) = match act.kind {
-            ActionKind::Attack1 => (98.0, 0.20, 22.0, 210.0, false),
-            ActionKind::Attack2 => (104.0, 0.15, 25.0, 230.0, false),
-            ActionKind::Attack3 => (128.0, -0.05, 42.0, 360.0, true),
-            ActionKind::Special => (135.0, -0.30, 34.0, 300.0, true),
-            ActionKind::OmegaAttack => (165.0, -1.0, 68.0, 440.0, true),
-            ActionKind::OmegaSpecial => (195.0, -1.0, 76.0, 480.0, true),
+        let (range, min_dot, base_dmg, knockback, heavy, source_kind) = match act.kind {
+            ActionKind::Attack1 => (98.0, 0.20, 22.0, 210.0, false, SourceKind::Primary),
+            ActionKind::Attack2 => (104.0, 0.15, 25.0, 230.0, false, SourceKind::Primary),
+            ActionKind::Attack3 => (128.0, -0.05, 42.0, 360.0, true, SourceKind::Primary),
+            ActionKind::Special => {
+                let kb = if self.boons.has_boon("azure_special") { 410.0 } else { 300.0 };
+                (135.0, -0.30, 34.0, kb, true, SourceKind::Special)
+            }
+            ActionKind::OmegaAttack => (165.0, -1.0, 68.0, 440.0, true, SourceKind::Omega),
+            ActionKind::OmegaSpecial => (195.0, -1.0, 76.0, 480.0, true, SourceKind::Omega),
             ActionKind::Dash | ActionKind::Cast => return,
         };
 
@@ -519,25 +837,43 @@ impl CombatSandbox {
         let mut broke_any = false;
         let mut killed_indices = Vec::new();
 
-        for (idx, enemy) in self.enemies.iter_mut().enumerate() {
-            if act.hit_ids.contains(&enemy.id) {
-                continue;
-            }
-            let offset = enemy.pos - self.player.pos;
-            let dist = offset.length();
-            if dist > range + enemy.radius {
-                continue;
-            }
-            let dir = if dist > 0.001 { offset / dist } else { act.dir };
-            if min_dot > -0.99 && act.dir.dot(dir) < min_dot {
-                continue;
-            }
+        // 先收集命中目标，再逐个调用五阶段管线结算伤害
+        let hits: Vec<(usize, u32, Vec2, bool, bool)> = self
+            .enemies
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, enemy)| {
+                if act.hit_ids.contains(&enemy.id) {
+                    return None;
+                }
+                let offset = enemy.pos - self.player.pos;
+                let dist = offset.length();
+                if dist > range + enemy.radius {
+                    return None;
+                }
+                let dir = if dist > 0.001 { offset / dist } else { act.dir };
+                if min_dot > -0.99 && act.dir.dot(dir) < min_dot {
+                    return None;
+                }
+                let armored = enemy.armor.as_ref().is_some_and(|a| a.is_active());
+                let in_cast = self
+                    .cast_zones
+                    .iter()
+                    .any(|z| enemy.pos.distance(z.pos) <= z.radius + enemy.radius);
+                Some((idx, enemy.id, dir, armored, in_cast))
+            })
+            .collect();
 
-            act.hit_ids.insert(enemy.id);
+        for (idx, id, dir, armored, in_cast) in hits {
+            act.hit_ids.insert(id);
             hit_any = true;
-            enemy.flash_timer = 0.10;
 
-            let (hp_dmg, armored, broke) = apply_damage(enemy, dmg, dir * knockback, heavy);
+            let (dmg, crit) = self.compute_damage(source_kind, base_dmg, armored, in_cast);
+            self.player.dash_attack_buff = false;
+
+            let enemy = &mut self.enemies[idx];
+            enemy.flash_timer = 0.10;
+            let (hp_dmg, was_armored, broke) = apply_damage(enemy, dmg, dir * knockback, heavy);
             if broke {
                 broke_any = true;
                 events.push(CombatEvent::ArmorBreak {
@@ -550,10 +886,10 @@ impl CombatSandbox {
                 pos: enemy.pos,
                 dir,
                 damage: dmg,
-                armored,
-                heavy: heavy || broke,
+                armored: was_armored,
+                heavy: heavy || broke || crit,
+                crit,
             });
-
             if hp_dmg > 0.0 && enemy.hp <= 0.0 {
                 killed_indices.push(idx);
             }
@@ -578,6 +914,8 @@ impl CombatSandbox {
 
     fn tick_cast_zones(&mut self, events: &mut Vec<CombatEvent>) {
         let mut killed_ids = Vec::new();
+        let mut ticks = Vec::new();
+
         for zone in &mut self.cast_zones {
             zone.remaining -= FIXED_DT;
             zone.tick_timer -= FIXED_DT;
@@ -590,40 +928,47 @@ impl CombatSandbox {
                 if enemy.pos.distance(zone.pos) <= zone.radius + enemy.radius {
                     enemy.slow_timer = 0.25;
                     if do_tick {
-                        let (_, armored, broke) = apply_damage(enemy, 8.0, Vec2::ZERO, false);
-                        if broke {
-                            events.push(CombatEvent::ArmorBreak {
-                                enemy_id: enemy.id,
-                                pos: enemy.pos,
-                            });
-                        }
-                        events.push(CombatEvent::EnemyHit {
-                            enemy_id: enemy.id,
-                            pos: enemy.pos,
-                            dir: (enemy.pos - zone.pos).normalize_or_zero(),
-                            damage: 8.0,
-                            armored,
-                            heavy: false,
-                        });
-                        if enemy.hp <= 0.0 {
-                            killed_ids.push(enemy.id);
-                        }
+                        let armored = enemy.armor.as_ref().is_some_and(|a| a.is_active());
+                        ticks.push((enemy.id, zone.pos, armored));
                     }
                 }
             }
         }
 
-        if !killed_ids.is_empty() {
-            for id in killed_ids {
-                if let Some(pos) = self.enemies.iter().position(|e| e.id == id) {
-                    let e = self.enemies.swap_remove(pos);
-                    self.kills += 1;
-                    events.push(CombatEvent::EnemyKilled {
-                        enemy_id: e.id,
-                        kind: e.kind,
-                        pos: e.pos,
+        for (id, zpos, armored) in ticks {
+            let (dmg, crit) = self.compute_damage(SourceKind::Cast, 8.0, armored, true);
+            if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == id) {
+                let (_, was_armored, broke) = apply_damage(enemy, dmg, Vec2::ZERO, false);
+                if broke {
+                    events.push(CombatEvent::ArmorBreak {
+                        enemy_id: enemy.id,
+                        pos: enemy.pos,
                     });
                 }
+                events.push(CombatEvent::EnemyHit {
+                    enemy_id: enemy.id,
+                    pos: enemy.pos,
+                    dir: (enemy.pos - zpos).normalize_or_zero(),
+                    damage: dmg,
+                    armored: was_armored,
+                    heavy: false,
+                    crit,
+                });
+                if enemy.hp <= 0.0 {
+                    killed_ids.push(enemy.id);
+                }
+            }
+        }
+
+        for id in killed_ids {
+            if let Some(pos) = self.enemies.iter().position(|e| e.id == id) {
+                let e = self.enemies.swap_remove(pos);
+                self.kills += 1;
+                events.push(CombatEvent::EnemyKilled {
+                    enemy_id: e.id,
+                    kind: e.kind,
+                    pos: e.pos,
+                });
             }
         }
 
@@ -643,7 +988,6 @@ impl CombatSandbox {
             let dist = to_player.length();
             let dir_to_player = if dist > 0.001 { to_player / dist } else { Vec2::X };
 
-            // 速度阻尼（击退衰减）
             enemy.vel *= 0.84;
 
             match enemy.ai_state {
@@ -690,7 +1034,7 @@ impl CombatSandbox {
                     let hit_range = enemy.radius + player_radius + 10.0;
                     if !enemy.attack_hit_player && enemy.pos.distance(player_pos) <= hit_range {
                         enemy.attack_hit_player = true;
-                        if !self.player.is_invulnerable() {
+                        if !self.player.is_invulnerable() && !self.god_mode {
                             let dmg = match enemy.kind {
                                 EnemyKind::MeleeGrunt => 10.0,
                                 EnemyKind::ArmoredCharger => 18.0,
@@ -756,20 +1100,17 @@ fn clamp_circle(pos: &mut Vec2, radius: f32) {
     pos.y = pos.y.clamp(-(ARENA_HALF_H - radius), ARENA_HALF_H - radius);
 }
 
-/// 返回 (实际扣除的 HP, 是否被护甲拦截, 是否刚刚破甲)
 fn apply_damage(enemy: &mut Enemy, damage: f32, knockback: Vec2, heavy: bool) -> (f32, bool, bool) {
     if let Some(armor) = &mut enemy.armor {
         if armor.is_active() {
             let (overflow, broke) = armor.absorb(damage);
             if broke {
-                // 破甲瞬间：大硬直 + 击退
                 enemy.hp = (enemy.hp - overflow).max(0.0);
                 enemy.ai_state = EnemyAiState::Stagger;
                 enemy.state_timer = 1.25;
                 enemy.vel += knockback * 1.15;
                 return (overflow, false, true);
             }
-            // 有护甲期间：霸体，不吃受击硬直
             enemy.vel += knockback * 0.12;
             return (0.0, true, false);
         }
@@ -814,7 +1155,6 @@ mod tests {
         });
         assert_eq!(s.player.action.as_ref().unwrap().kind, ActionKind::Attack1);
 
-        // 推到 dash_cancel_from (5) 帧，同时输入 Dash
         for _ in 0..4 {
             let _ = s.tick(FrameInput { aim_dir: Vec2::X, ..Default::default() });
         }
@@ -891,7 +1231,7 @@ mod tests {
     }
 
     #[test]
-    fn omega_charge_consumes_magick() {
+    fn omega_charge_consumes_magick_and_charges_hex() {
         let mut s = CombatSandbox::new(19);
         s.enemies.clear();
         let initial_magick = s.player.magick;
@@ -910,5 +1250,6 @@ mod tests {
         });
         assert_eq!(s.player.action.as_ref().unwrap().kind, ActionKind::OmegaAttack);
         assert!(s.player.magick < initial_magick - 10.0);
+        assert!(s.player.hex_charge > 0.0);
     }
 }
