@@ -53,6 +53,10 @@ pub enum EnemyKind {
     WhiteGuard,
     /// 河伯化身（第二区 Boss）：环形潮汐魂符 + 水浪重撞
     RiverGod,
+    /// 钟馗试炼（第三区 Boss）：重剑斩击 + 镇邪印环
+    ZhongKuiBoss,
+    /// 阎罗天子（第四区终局 Boss）：八荒生死符阵 + 天子御印冲锋
+    YanluoBoss,
 }
 
 impl EnemyKind {
@@ -63,13 +67,19 @@ impl EnemyKind {
             EnemyKind::BlackGuard => "黑无常·范无救",
             EnemyKind::WhiteGuard => "白无常·谢必安",
             EnemyKind::RiverGod => "河伯化身",
+            EnemyKind::ZhongKuiBoss => "钟馗试炼",
+            EnemyKind::YanluoBoss => "阎罗天子",
         }
     }
 
     pub fn is_boss(self) -> bool {
         matches!(
             self,
-            EnemyKind::BlackGuard | EnemyKind::WhiteGuard | EnemyKind::RiverGod
+            EnemyKind::BlackGuard
+                | EnemyKind::WhiteGuard
+                | EnemyKind::RiverGod
+                | EnemyKind::ZhongKuiBoss
+                | EnemyKind::YanluoBoss
         )
     }
 }
@@ -639,6 +649,14 @@ impl CombatSandbox {
                     let p_boss = self.current_room.enemy_spawns[0];
                     self.spawn_enemy(EnemyKind::RiverGod, p_boss, 1.0);
                 }
+                BiomeId::WrongfulCity => {
+                    let p_boss = self.current_room.enemy_spawns[0];
+                    self.spawn_enemy(EnemyKind::ZhongKuiBoss, p_boss, 1.0);
+                }
+                BiomeId::SenluoPalace => {
+                    let p_boss = self.current_room.enemy_spawns[0];
+                    self.spawn_enemy(EnemyKind::YanluoBoss, p_boss, 1.0);
+                }
             },
         }
 
@@ -658,6 +676,8 @@ impl CombatSandbox {
             EnemyKind::BlackGuard => (28.0, 290.0 * oath, Some(Armor::new(140.0 * oath))),
             EnemyKind::WhiteGuard => (24.0, 250.0 * oath, Some(Armor::new(105.0 * oath))),
             EnemyKind::RiverGod => (34.0, 420.0 * oath, Some(Armor::new(190.0 * oath))),
+            EnemyKind::ZhongKuiBoss => (34.0, 520.0 * oath, Some(Armor::new(230.0 * oath))),
+            EnemyKind::YanluoBoss => (38.0, 680.0 * oath, Some(Armor::new(300.0 * oath))),
         };
         self.enemies.push(Enemy {
             id,
@@ -731,8 +751,13 @@ impl CombatSandbox {
         }
         let door = self.doors[door_idx].clone();
         if door.reward == DoorReward::NextBiome {
-            self.director.enter_biome(BiomeId::BloodRiver);
-            self.current_room = self.director.pick_template(RoomKind::Combat, &mut self.rng);
+            if let Some(next_biome) = self.director.biome.next() {
+                self.director.enter_biome(next_biome);
+                self.current_room = self.director.pick_template(RoomKind::Combat, &mut self.rng);
+            } else {
+                self.finish_run(true);
+                return Vec::new();
+            }
         } else {
             self.current_room = self
                 .director
@@ -992,8 +1017,13 @@ impl CombatSandbox {
         if self.enemies.is_empty() && !self.room_reward_granted {
             self.room_reward_granted = true;
             if self.current_room.kind == RoomKind::Boss {
-                if self.director.biome == BiomeId::GhostMarket {
-                    self.facts.set_flag("cleared_biome_1");
+                match self.director.biome {
+                    BiomeId::GhostMarket => self.facts.set_flag("cleared_biome_1"),
+                    BiomeId::BloodRiver => self.facts.set_flag("cleared_biome_2"),
+                    BiomeId::WrongfulCity => self.facts.set_flag("cleared_biome_3"),
+                    BiomeId::SenluoPalace => self.facts.set_flag("cleared_biome_4"),
+                }
+                if self.director.biome.next().is_some() {
                     self.save_dirty_meta = true;
                     self.save_dirty_run = true;
                     self.doors_unlocked = true;
@@ -1060,7 +1090,9 @@ impl CombatSandbox {
         if victory {
             self.facts.set_flag("cleared_biome_1");
             self.facts.set_flag("cleared_biome_2");
-            self.settlement_reason = "已斩破河伯化身，鬼市灯街与奈何血河全数贯通！".into();
+            self.facts.set_flag("cleared_biome_3");
+            self.facts.set_flag("cleared_biome_4");
+            self.settlement_reason = "已击败阎罗天子，重启岁星轮回仪，九幽秩序复归！".into();
         } else {
             self.facts.inc_counter("death_count", 1);
             self.meta_settings.record_death();
@@ -1889,6 +1921,8 @@ impl CombatSandbox {
                         EnemyKind::BlackGuard => (128.0, 240.0, 0.55),
                         EnemyKind::WhiteGuard => (95.0, 390.0, 0.58),
                         EnemyKind::RiverGod => (108.0, 360.0, 0.62),
+                        EnemyKind::ZhongKuiBoss => (135.0, 280.0, 0.52),
+                        EnemyKind::YanluoBoss => (125.0, 380.0, 0.55),
                     };
                     if enemy.kind == EnemyKind::WhiteGuard && dist < 170.0 {
                         enemy.pos -= dir_to_player * speed * 0.6 * slow_mul * FIXED_DT;
@@ -1910,6 +1944,8 @@ impl CombatSandbox {
                             | EnemyKind::BlackGuard
                             | EnemyKind::WhiteGuard
                             | EnemyKind::RiverGod
+                            | EnemyKind::ZhongKuiBoss
+                            | EnemyKind::YanluoBoss
                     ) {
                         enemy.facing = dir_to_player;
                     }
@@ -1921,6 +1957,8 @@ impl CombatSandbox {
                             EnemyKind::BlackGuard => 0.36,
                             EnemyKind::WhiteGuard => 0.22,
                             EnemyKind::RiverGod => 0.42,
+                            EnemyKind::ZhongKuiBoss => 0.38,
+                            EnemyKind::YanluoBoss => 0.44,
                         };
                     }
                 }
@@ -1938,6 +1976,34 @@ impl CombatSandbox {
                                 radius: 11.0,
                                 damage: 15.0,
                                 life: 2.6,
+                            });
+                        }
+                    } else if enemy.kind == EnemyKind::ZhongKuiBoss && !enemy.ranged_shot_done {
+                        enemy.ranged_shot_done = true;
+                        let base_angle = enemy.facing.to_angle();
+                        for i in 0..4 {
+                            let angle = base_angle + (i as f32) * (std::f32::consts::TAU / 4.0);
+                            let d = Vec2::from_angle(angle);
+                            new_projectiles.push(Projectile {
+                                pos: enemy.pos + d * 32.0,
+                                vel: d * 310.0,
+                                radius: 11.0,
+                                damage: 17.0,
+                                life: 2.4,
+                            });
+                        }
+                    } else if enemy.kind == EnemyKind::YanluoBoss && !enemy.ranged_shot_done {
+                        enemy.ranged_shot_done = true;
+                        let base_angle = enemy.facing.to_angle();
+                        for i in 0..8 {
+                            let angle = base_angle + (i as f32) * (std::f32::consts::TAU / 8.0);
+                            let d = Vec2::from_angle(angle);
+                            new_projectiles.push(Projectile {
+                                pos: enemy.pos + d * 36.0,
+                                vel: d * 290.0,
+                                radius: 12.0,
+                                damage: 18.0,
+                                life: 2.8,
                             });
                         }
                     }
@@ -1962,6 +2028,8 @@ impl CombatSandbox {
                             EnemyKind::BlackGuard => 500.0,
                             EnemyKind::WhiteGuard => 0.0,
                             EnemyKind::RiverGod => 380.0,
+                            EnemyKind::ZhongKuiBoss => 520.0,
+                            EnemyKind::YanluoBoss => 460.0,
                         };
                         enemy.pos += enemy.facing * attack_speed * slow_mul * FIXED_DT;
 
@@ -1975,6 +2043,8 @@ impl CombatSandbox {
                                     EnemyKind::BlackGuard => 22.0,
                                     EnemyKind::WhiteGuard => 0.0,
                                     EnemyKind::RiverGod => 24.0,
+                                    EnemyKind::ZhongKuiBoss => 26.0,
+                                    EnemyKind::YanluoBoss => 30.0,
                                 };
                                 let dmg = base_dmg * (1.0 - self.meta_settings.damage_reduction());
                                 self.player.hp = (self.player.hp - dmg).max(0.0);
@@ -1994,6 +2064,8 @@ impl CombatSandbox {
                             EnemyKind::BlackGuard => 0.58,
                             EnemyKind::WhiteGuard => 0.85,
                             EnemyKind::RiverGod => 0.72,
+                            EnemyKind::ZhongKuiBoss => 0.62,
+                            EnemyKind::YanluoBoss => 0.68,
                         };
                     }
                 }
@@ -2161,25 +2233,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clearing_wuchang_opens_blood_river_and_hebo_wins() {
+    fn route_a_all_four_biomes_chain_to_yanluo_victory() {
         let mut s = CombatSandbox::new(77);
         let _ = s.jump_to_biome(BiomeId::GhostMarket, RoomKind::Boss);
         s.enemies.clear();
         let _ = s.tick(FrameInput::default());
         assert!(s.facts.has_flag("cleared_biome_1"));
-        assert!(s.doors_unlocked);
         assert_eq!(s.doors[0].reward, DoorReward::NextBiome);
 
         let _ = s.enter_door(0);
         assert_eq!(s.director.biome, BiomeId::BloodRiver);
-
         let _ = s.jump_to_biome(BiomeId::BloodRiver, RoomKind::Boss);
         assert_eq!(s.enemies[0].kind, EnemyKind::RiverGod);
         s.enemies.clear();
         let _ = s.tick(FrameInput::default());
+        assert!(s.facts.has_flag("cleared_biome_2"));
+
+        let _ = s.enter_door(0);
+        assert_eq!(s.director.biome, BiomeId::WrongfulCity);
+        let _ = s.jump_to_biome(BiomeId::WrongfulCity, RoomKind::Boss);
+        assert_eq!(s.enemies[0].kind, EnemyKind::ZhongKuiBoss);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert!(s.facts.has_flag("cleared_biome_3"));
+
+        let _ = s.enter_door(0);
+        assert_eq!(s.director.biome, BiomeId::SenluoPalace);
+        let _ = s.jump_to_biome(BiomeId::SenluoPalace, RoomKind::Boss);
+        assert_eq!(s.enemies[0].kind, EnemyKind::YanluoBoss);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
         assert_eq!(s.state_stack.flow, RunFlow::Settlement);
         assert!(s.settlement_victory);
-        assert!(s.facts.has_flag("cleared_biome_2"));
+        assert!(s.facts.has_flag("cleared_biome_4"));
     }
 
     #[test]

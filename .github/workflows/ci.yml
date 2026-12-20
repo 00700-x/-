@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  core-and-data:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run game_core unit tests
+        run: cargo test -p game_core
+      - name: Validate game data integrity
+        run: cargo run -p data_validator
+
+  bevy-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Bevy Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 \
+            libwayland-dev libxkbcommon-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libvulkan-dev mesa-vulkan-drivers lld libfontconfig1-dev
+      - name: Check game_app compilation
+        run: cargo check -p game_app --features bevy/dynamic_linking

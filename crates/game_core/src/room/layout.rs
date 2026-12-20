@@ -6,6 +6,8 @@ pub enum BiomeId {
     #[default]
     GhostMarket,
     BloodRiver,
+    WrongfulCity,
+    SenluoPalace,
 }
 
 impl BiomeId {
@@ -13,6 +15,8 @@ impl BiomeId {
         match self {
             BiomeId::GhostMarket => "鬼市灯街",
             BiomeId::BloodRiver => "奈何血河",
+            BiomeId::WrongfulCity => "枉死城 · 刀山火海",
+            BiomeId::SenluoPalace => "森罗大殿",
         }
     }
 
@@ -20,6 +24,17 @@ impl BiomeId {
         match self {
             BiomeId::GhostMarket => "黑白无常",
             BiomeId::BloodRiver => "河伯化身",
+            BiomeId::WrongfulCity => "钟馗试炼",
+            BiomeId::SenluoPalace => "阎罗天子",
+        }
+    }
+
+    pub fn next(self) -> Option<BiomeId> {
+        match self {
+            BiomeId::GhostMarket => Some(BiomeId::BloodRiver),
+            BiomeId::BloodRiver => Some(BiomeId::WrongfulCity),
+            BiomeId::WrongfulCity => Some(BiomeId::SenluoPalace),
+            BiomeId::SenluoPalace => None,
         }
     }
 }
@@ -67,7 +82,7 @@ impl DoorReward {
             DoorReward::Shop => "货郎摊位",
             DoorReward::Npc => "茶棚奇遇",
             DoorReward::Boss => "守关首领",
-            DoorReward::NextBiome => "渡往奈何血河",
+            DoorReward::NextBiome => "前往下一幽冥域",
         }
     }
 
@@ -451,6 +466,168 @@ pub fn blood_river_templates() -> Vec<RoomTemplate> {
             lanterns: vec![
                 Vec2::new(-450.0, 235.0),
                 Vec2::new(0.0, 235.0),
+                Vec2::new(450.0, 235.0),
+                Vec2::new(-450.0, -235.0),
+                Vec2::new(450.0, -235.0),
+            ],
+        },
+    ]
+}
+
+/// 枉死城 · 刀山火海（Biome 3）手工竞技场房间池（共 4 张）
+pub fn wrongful_city_templates() -> Vec<RoomTemplate> {
+    vec![
+        RoomTemplate {
+            id: "wc_01_blade_gate".into(),
+            name: "刀山关口".into(),
+            kind: RoomKind::Combat,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![
+                Vec2::new(-320.0, 120.0),
+                Vec2::new(320.0, 120.0),
+                Vec2::new(-160.0, 175.0),
+                Vec2::new(160.0, 175.0),
+                Vec2::new(0.0, 130.0),
+            ],
+            obstacles: vec![
+                ObstacleRect {
+                    center: Vec2::new(-210.0, 0.0),
+                    half_size: Vec2::new(30.0, 48.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(210.0, 0.0),
+                    half_size: Vec2::new(30.0, 48.0),
+                },
+            ],
+            lanterns: vec![
+                Vec2::new(-450.0, 220.0),
+                Vec2::new(450.0, 220.0),
+                Vec2::new(-450.0, -220.0),
+                Vec2::new(450.0, -220.0),
+            ],
+        },
+        RoomTemplate {
+            id: "wc_02_fire_pit".into(),
+            name: "业火校场（精英）".into(),
+            kind: RoomKind::Elite,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![
+                Vec2::new(-240.0, 140.0),
+                Vec2::new(240.0, 140.0),
+                Vec2::new(0.0, 175.0),
+            ],
+            obstacles: vec![ObstacleRect {
+                center: Vec2::new(0.0, 0.0),
+                half_size: Vec2::new(52.0, 32.0),
+            }],
+            lanterns: vec![
+                Vec2::new(-380.0, 210.0),
+                Vec2::new(380.0, 210.0),
+                Vec2::new(-380.0, -210.0),
+                Vec2::new(380.0, -210.0),
+            ],
+        },
+        RoomTemplate {
+            id: "wc_03_city_shop".into(),
+            name: "城隍补给摊".into(),
+            kind: RoomKind::Shop,
+            player_spawn: Vec2::new(0.0, -180.0),
+            enemy_spawns: vec![],
+            obstacles: vec![ObstacleRect {
+                center: Vec2::new(0.0, 90.0),
+                half_size: Vec2::new(82.0, 26.0),
+            }],
+            lanterns: vec![Vec2::new(-150.0, 120.0), Vec2::new(150.0, 120.0)],
+        },
+        RoomTemplate {
+            id: "wc_04_boss_zhongkui".into(),
+            name: "枉死校场 · 钟馗试炼".into(),
+            kind: RoomKind::Boss,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![Vec2::new(0.0, 140.0)],
+            obstacles: vec![
+                ObstacleRect {
+                    center: Vec2::new(-295.0, 0.0),
+                    half_size: Vec2::new(30.0, 30.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(295.0, 0.0),
+                    half_size: Vec2::new(30.0, 30.0),
+                },
+            ],
+            lanterns: vec![
+                Vec2::new(-450.0, 235.0),
+                Vec2::new(0.0, 235.0),
+                Vec2::new(450.0, 235.0),
+            ],
+        },
+    ]
+}
+
+/// 森罗大殿（Biome 4）终局手工竞技场房间池（共 3 张）
+pub fn senluo_palace_templates() -> Vec<RoomTemplate> {
+    vec![
+        RoomTemplate {
+            id: "sl_01_hall_steps".into(),
+            name: "森罗玉阶".into(),
+            kind: RoomKind::Combat,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![
+                Vec2::new(-320.0, 130.0),
+                Vec2::new(320.0, 130.0),
+                Vec2::new(-160.0, 175.0),
+                Vec2::new(160.0, 175.0),
+                Vec2::new(0.0, 130.0),
+            ],
+            obstacles: vec![
+                ObstacleRect {
+                    center: Vec2::new(-220.0, -30.0),
+                    half_size: Vec2::new(34.0, 34.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(220.0, -30.0),
+                    half_size: Vec2::new(34.0, 34.0),
+                },
+            ],
+            lanterns: vec![
+                Vec2::new(-450.0, 230.0),
+                Vec2::new(450.0, 230.0),
+                Vec2::new(-450.0, -230.0),
+                Vec2::new(450.0, -230.0),
+            ],
+        },
+        RoomTemplate {
+            id: "sl_02_pre_boss_shop".into(),
+            name: "殿前香案（整备）".into(),
+            kind: RoomKind::Shop,
+            player_spawn: Vec2::new(0.0, -180.0),
+            enemy_spawns: vec![],
+            obstacles: vec![ObstacleRect {
+                center: Vec2::new(0.0, 90.0),
+                half_size: Vec2::new(84.0, 26.0),
+            }],
+            lanterns: vec![Vec2::new(-160.0, 120.0), Vec2::new(160.0, 120.0)],
+        },
+        RoomTemplate {
+            id: "sl_03_boss_yanluo".into(),
+            name: "森罗宝殿 · 阎罗天子".into(),
+            kind: RoomKind::Boss,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![Vec2::new(0.0, 135.0)],
+            obstacles: vec![
+                ObstacleRect {
+                    center: Vec2::new(-310.0, 0.0),
+                    half_size: Vec2::new(34.0, 34.0),
+                },
+                ObstacleRect {
+                    center: Vec2::new(310.0, 0.0),
+                    half_size: Vec2::new(34.0, 34.0),
+                },
+            ],
+            lanterns: vec![
+                Vec2::new(-450.0, 235.0),
+                Vec2::new(-220.0, 235.0),
+                Vec2::new(220.0, 235.0),
                 Vec2::new(450.0, 235.0),
                 Vec2::new(-450.0, -235.0),
                 Vec2::new(450.0, -235.0),
