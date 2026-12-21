@@ -19,6 +19,7 @@ pub struct RunDirector {
     pub visited_shop: bool,
     pub visited_npc: bool,
     pub visited_elite: bool,
+    /// 记下「当前所在房间」的奖励；生态区首房没有门预告，记为 `NoReward`。
     pub current_reward: DoorReward,
 }
 
@@ -43,7 +44,7 @@ impl RunDirector {
             visited_shop: false,
             visited_npc: false,
             visited_elite: false,
-            current_reward: DoorReward::BoonThunder,
+            current_reward: DoorReward::NoReward,
         };
         d.enter_biome(BiomeId::GhostMarket);
         d
@@ -79,7 +80,9 @@ impl RunDirector {
         self.visited_shop = false;
         self.visited_npc = false;
         self.visited_elite = false;
-        self.current_reward = DoorReward::BoonThunder;
+        // 进入生态区后的第一间房由 enter_door / start_new_run 直接抽取，不经过门预告，
+        // 因此不能默认携带某一系神敕奖励（曾导致 B 线首房也发雷部三选一）。
+        self.current_reward = DoorReward::NoReward;
     }
 
     pub fn pick_template(&mut self, kind: RoomKind, rng: &mut SeededRngSet) -> RoomTemplate {

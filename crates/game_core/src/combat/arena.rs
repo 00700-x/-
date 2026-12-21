@@ -1045,6 +1045,24 @@ impl CombatSandbox {
         self.player.magick = (self.player.magick + amount).min(self.player.max_magick);
     }
 
+    /// 神敕效果是否在**运行时仍然激活**：已拥有，且（若有前置）按「神敕自身不计入」的口径
+    /// 仍满足前置条件。三选一时前置只校验一次，而核心槽允许跨神明替换，元素计数可能回落，
+    /// 所以 `Infusion` 类效果必须逐次复核，不能只看 `has_boon`。
+    fn boon_effect_active(&self, id: &str) -> bool {
+        if !self.boons.has_boon(id) {
+            return false;
+        }
+        match self
+            .catalog
+            .iter()
+            .find(|b| b.id == id)
+            .and_then(|b| b.prereq.as_ref())
+        {
+            Some(prereq) => self.boons.meets_prereq_excluding(prereq, id),
+            None => true,
+        }
+    }
+
     pub fn compute_damage(
         &mut self,
         source_kind: SourceKind,
@@ -1057,7 +1075,8 @@ impl CombatSandbox {
         ctx.target_armored = target_armored;
         ctx.target_in_cast = target_in_fire_cast;
 
-        if self.boons.has_boon("thunder_infusion") {
+        // 金系共鸣：前置为金属 ≥ 3，核心槽换神后若金属回落则自动失效
+        if self.boon_effect_active("thunder_infusion") {
             ctx.min_damage = 30.0;
         }
 
@@ -1097,7 +1116,8 @@ impl CombatSandbox {
                 mods.push(DamageModifier::additive_pct("earth_tremor", 0.35 * r.multiplier()));
             }
         }
-        if self.boons.has_boon("infusion_five_elements") {
+        // 四象太阴圆满：前置为金 / 火 / 水 / 木 各 ≥ 1，同样逐次复核
+        if self.boon_effect_active("infusion_five_elements") {
             mods.push(DamageModifier::mult("infusion_five_elements", 1.35));
         }
         if target_armored {
@@ -1242,6 +1262,8 @@ impl CombatSandbox {
                     reward,
                 });
                 match reward {
+                    // 生态区首房：没有门预告，也没有隐藏奖励（开门见下一批门即可）
+                    DoorReward::NoReward => {}
                     DoorReward::BoonThunder => self.open_boon_draft(Some("thunder")),
                     DoorReward::BoonStove => self.open_boon_draft(Some("stove")),
                     DoorReward::BoonDragon => self.open_boon_draft(Some("dragon")),
@@ -1281,6 +1303,9 @@ impl CombatSandbox {
         self.state_stack.overlays.clear();
         self.draft_pending = false;
         self.save_dirty_meta = true;
+        // 结算（无论胜负）都置脏局内档：落盘层据此删除 save_run.ron，
+        // 否则旧快照会留在磁盘上，断点续玩可把已经阵亡 / 通关的局恢复回来。
+        self.save_dirty_run = true;
         self.sync_incense_fact();
 
         if victory {
@@ -2715,9 +2740,122 @@ mod tests {
         let base_dmg = s.compute_damage(SourceKind::Proc, 12.0, 1, false, false);
         assert!((base_dmg - 12.0).abs() < 0.01);
 
+        // 锐金破邪的前置是 3 道「其它」金系神敕（自身不计入）
+        s.grant_boon_by_id("thunder_attack", BoonRarity::Common);
+        s.grant_boon_by_id("thunder_special", BoonRarity::Common);
+        s.grant_boon_by_id("thunder_cast", BoonRarity::Common);
         s.grant_boon_by_id("thunder_infusion", BoonRarity::Common);
         let clamped_dmg = s.compute_damage(SourceKind::Proc, 12.0, 1, false, false);
         assert!((clamped_dmg - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn infusion_effects_recheck_prereq_after_core_slot_swap() {
+        let mut s = CombatSandbox::new(6);
+        s.start_new_run();
+        // 四象太阴圆满：金(thunder_attack)/火(stove_omega_blast)/水(dragon_wall_slam)/木(wood_cast)
+        for id in [
+            "thunder_attack",
+            "stove_omega_blast",
+            "dragon_wall_slam",
+            "wood_cast",
+            "infusion_five_elements",
+        ] {
+            s.grant_boon_by_id(id, BoonRarity::Common);
+        }
+        let boosted = s.compute_damage(SourceKind::Primary, 100.0, 0, false, false);
+        assert!((boosted - 135.0).abs() < 0.01, "四象齐备时应 1.35×，实际 {boosted}");
+
+        // 用火系招式顶掉唯一金系核心槽：金属归零，前置跌破，1.35× 应随之失效
+        s.grant_boon_by_id("stove_attack", BoonRarity::Common);
+        assert!(!s.boons.element_counts().contains_key("metal"));
+        let after = s.compute_damage(SourceKind::Primary, 100.0, 0, false, false);
+        assert!(
+            (after - 100.0).abs() < 0.01,
+            "元素前置跌破后不应继续享受四象乘区，实际 {after}"
+        );
+    }
+
+    #[test]
+    fn metal_infusion_drops_when_metal_sources_are_swapped_out() {
+        let mut s = CombatSandbox::new(12);
+        s.start_new_run();
+        for id in ["thunder_attack", "thunder_special", "thunder_cast", "thunder_infusion"] {
+            s.grant_boon_by_id(id, BoonRarity::Common);
+        }
+        let before = s.compute_damage(SourceKind::Proc, 12.0, 1, false, false);
+        assert!((before - 30.0).abs() < 0.01, "3 道金系核心在场时应钳制到 30，实际 {before}");
+
+        // 顶掉一个金系核心槽 → 剩余金系（不含自身）只有 2 道，跌破阈值
+        s.grant_boon_by_id("stove_attack", BoonRarity::Common);
+        let after = s.compute_damage(SourceKind::Proc, 12.0, 1, false, false);
+        assert!((after - 12.0).abs() < 0.01, "金属跌破 3 点后不应继续钳制，实际 {after}");
+    }
+
+    #[test]
+    fn new_biome_first_room_grants_no_hidden_boon_draft() {
+        for route in [RouteId::Underworld, RouteId::HeavenGate] {
+            let mut s = CombatSandbox::new(7);
+            s.start_run_on_route(route);
+            assert_eq!(
+                s.director.current_reward,
+                DoorReward::NoReward,
+                "{route:?} 首房不应携带默认神敕奖励"
+            );
+
+            s.enemies.clear();
+            let evs = s.tick(FrameInput::default());
+            assert!(!s.draft_pending, "{route:?} 首房清房后不应弹出三选一");
+            assert!(s.state_stack.top_overlay().is_none());
+            assert!(s.boons.owned.is_empty(), "{route:?} 首房不应白送神敕");
+            assert!(s.doors_unlocked, "清房后仍应正常开门");
+            assert!(evs.iter().any(|e| matches!(
+                e,
+                CombatEvent::RoomCleared { reward: DoorReward::NoReward, .. }
+            )));
+        }
+    }
+
+    #[test]
+    fn entering_next_biome_does_not_reward_thunder() {
+        let mut s = CombatSandbox::new(77);
+        let _ = s.jump_to_biome(BiomeId::GhostMarket, RoomKind::Boss);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert_eq!(s.doors[0].reward, DoorReward::NextBiome);
+
+        let _ = s.enter_door(0);
+        assert_eq!(s.director.biome, BiomeId::BloodRiver);
+        assert_eq!(s.director.current_reward, DoorReward::NoReward);
+
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert!(!s.draft_pending, "进入新生态区后的首房不应弹出雷部三选一");
+        assert!(s.boons.owned.is_empty());
+    }
+
+    #[test]
+    fn finish_run_marks_run_save_dirty_for_cleanup() {
+        // 阵亡结算：必须置脏 run 档，落盘层才会删除 save_run.ron
+        let mut s = CombatSandbox::new(9);
+        let _ = s.jump_to_room_kind(RoomKind::Combat);
+        s.save_dirty_run = false;
+        s.player.hp = 0.0;
+        let _ = s.tick(FrameInput::default());
+        assert_eq!(s.state_stack.flow, RunFlow::Settlement);
+        assert!(!s.settlement_victory);
+        assert!(s.save_dirty_run, "阵亡结算应置脏 run 档以便删除陈旧快照");
+
+        // 通关结算同理
+        let mut s = CombatSandbox::new(88);
+        s.start_run_on_route(RouteId::HeavenGate);
+        let _ = s.jump_to_biome(BiomeId::SouthGate, RoomKind::Boss);
+        s.save_dirty_run = false;
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert!(s.settlement_victory);
+        assert_eq!(s.state_stack.flow, RunFlow::Settlement);
+        assert!(s.save_dirty_run, "通关结算也应置脏 run 档");
     }
 
     #[test]

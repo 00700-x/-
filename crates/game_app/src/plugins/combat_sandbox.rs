@@ -833,6 +833,7 @@ fn door_color(reward: DoorReward) -> Color {
         DoorReward::Npc => Color::srgb(0.55, 0.42, 0.72),
         DoorReward::Boss => VERMILION,
         DoorReward::NextBiome => SOUL_CYAN,
+        DoorReward::NoReward => INK_LIGHT,
     }
 }
 

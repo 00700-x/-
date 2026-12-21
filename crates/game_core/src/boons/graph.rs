@@ -122,8 +122,14 @@ impl BoonLoadout {
         self.owned.iter().find(|b| b.slot == slot)
     }
 
+    /// 已签约的神明阵营集合。`"duo"` 是双重/共鸣神敕的占位 god，并不是独立神明，
+    /// 不能计入 `max_gods` 名额（否则拿到任意 Duo 就会被锁死在 3 位神）。
     pub fn active_gods(&self) -> HashSet<&str> {
-        self.owned.iter().map(|b| b.god.as_str()).collect()
+        self.owned
+            .iter()
+            .map(|b| b.god.as_str())
+            .filter(|god| *god != "duo")
+            .collect()
     }
 
     pub fn element_counts(&self) -> HashMap<&str, u32> {
@@ -151,6 +157,33 @@ impl BoonLoadout {
             }
             BoonPrereq::All(list) => list.iter().all(|p| self.meets_prereq(p)),
             BoonPrereq::Any(list) => list.iter().any(|p| self.meets_prereq(p)),
+        }
+    }
+
+    /// 运行时复核前置：口径与三选一时一致——**被复核的神敕自身不计入**元素 / 神明 / 持有统计。
+    ///
+    /// 核心槽允许跨神明替换，替换后元素计数可能回落到前置阈值以下；被动神敕不会被移除，
+    /// 因此 `Infusion` 类效果必须用本方法实时复核，而不是只看「是否拥有」。
+    pub fn meets_prereq_excluding(&self, prereq: &BoonPrereq, exclude_id: &str) -> bool {
+        match prereq {
+            BoonPrereq::HasBoon(id) => id != exclude_id && self.has_boon(id),
+            BoonPrereq::HasAnyInGod(god) => {
+                self.owned.iter().any(|b| b.id != exclude_id && b.god == *god)
+            }
+            BoonPrereq::HasElementCount { element, min } => {
+                let count = self
+                    .owned
+                    .iter()
+                    .filter(|b| b.id != exclude_id && b.element == *element)
+                    .count() as u32;
+                count >= *min
+            }
+            BoonPrereq::All(list) => list
+                .iter()
+                .all(|p| self.meets_prereq_excluding(p, exclude_id)),
+            BoonPrereq::Any(list) => list
+                .iter()
+                .any(|p| self.meets_prereq_excluding(p, exclude_id)),
         }
     }
 
@@ -183,5 +216,63 @@ impl BoonLoadout {
             rarity: final_rarity,
         });
         replaced
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def(id: &str, god: &str, slot: BoonSlot, element: &str) -> BoonDef {
+        BoonDef {
+            id: id.into(),
+            name: id.into(),
+            god: god.into(),
+            slot,
+            tier: BoonTier::Core,
+            element: element.into(),
+            summary: String::new(),
+            prereq: None,
+        }
+    }
+
+    #[test]
+    fn duo_boons_do_not_consume_god_slots() {
+        let mut loadout = BoonLoadout::new(4);
+        loadout.equip(&def("t_a", "thunder", BoonSlot::Attack, "metal"), BoonRarity::Common);
+        loadout.equip(&def("t_s", "thunder", BoonSlot::Special, "metal"), BoonRarity::Common);
+        loadout.equip(&def("d_p", "dragon", BoonSlot::Passive, "water"), BoonRarity::Common);
+        loadout.equip(&def("e_p", "earth", BoonSlot::Passive, "earth"), BoonRarity::Common);
+        assert!(loadout.can_accept_god("wood"));
+
+        // 拿到一道双重神敕后，神明集合仍是 3 位，不应挤占第 4 个位置
+        loadout.equip(&def("duo_x", "duo", BoonSlot::Passive, "fire"), BoonRarity::Heroic);
+        assert_eq!(loadout.active_gods().len(), 3);
+        assert!(!loadout.active_gods().contains("duo"));
+        assert!(loadout.can_accept_god("wood"), "双重神敕不应占用 4 神名额");
+
+        // 第 4 位神明签下后，第 5 位才应被拒绝；duo 始终可接受
+        loadout.equip(&def("w_c", "wood", BoonSlot::Cast, "wood"), BoonRarity::Common);
+        assert_eq!(loadout.active_gods().len(), 4);
+        assert!(!loadout.can_accept_god("moon"));
+        assert!(loadout.can_accept_god("duo"));
+        assert!(loadout.can_accept_god("thunder"), "已签约的神明仍可继续加深");
+    }
+
+    #[test]
+    fn meets_prereq_excluding_ignores_the_checked_boon_itself() {
+        let mut loadout = BoonLoadout::new(4);
+        loadout.equip(&def("thunder_attack", "thunder", BoonSlot::Attack, "metal"), BoonRarity::Common);
+        loadout.equip(&def("thunder_special", "thunder", BoonSlot::Special, "metal"), BoonRarity::Common);
+        loadout.equip(&def("thunder_infusion", "thunder", BoonSlot::Passive, "metal"), BoonRarity::Common);
+
+        let metal3 = BoonPrereq::HasElementCount { element: "metal".into(), min: 3 };
+        // 总共 3 点金属，但其中 1 点是神敕自身 → 折算后只有 2 点，不满足
+        assert_eq!(loadout.element_counts().get("metal").copied(), Some(3));
+        assert!(loadout.meets_prereq(&metal3), "旧口径把自身也算进去，会误判为满足");
+        assert!(!loadout.meets_prereq_excluding(&metal3, "thunder_infusion"));
+
+        loadout.equip(&def("thunder_cast", "thunder", BoonSlot::Cast, "metal"), BoonRarity::Common);
+        assert!(loadout.meets_prereq_excluding(&metal3, "thunder_infusion"));
     }
 }

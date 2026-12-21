@@ -129,6 +129,9 @@ pub enum DoorReward {
     Npc,
     Boss,
     NextBiome,
+    /// 无奖励占位：生态区首房（`enter_biome` 之后直接进入的战斗房）没有门预告，也就没有奖励；
+    /// 奖励只从 `generate_doors` 生成的门预告里来，避免「隐式白送某一系神敕」。
+    NoReward,
 }
 
 impl DoorReward {
@@ -146,6 +149,7 @@ impl DoorReward {
             DoorReward::Npc => "茶棚奇遇",
             DoorReward::Boss => "守关首领",
             DoorReward::NextBiome => "前往下一幽冥域",
+            DoorReward::NoReward => "无奖励",
         }
     }
 
