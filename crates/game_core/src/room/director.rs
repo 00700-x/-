@@ -2,16 +2,15 @@ use glam::Vec2;
 use rand::seq::SliceRandom;
 use rand::Rng;
 
+use crate::data_loader::{GameData, RoomCatalog};
 use crate::rng::SeededRngSet;
-use crate::room::layout::{
-    blood_river_templates, ghost_market_templates, paper_village_templates,
-    ruined_yaochi_templates, senluo_palace_templates, shu_road_templates, south_gate_templates,
-    wrongful_city_templates, BiomeId, DoorReward, ExitDoor, RoomKind, RoomTemplate,
-};
+use crate::room::layout::{BiomeId, DoorReward, ExitDoor, RoomKind, RoomTemplate};
 
 /// 多生态区（Route A 下行·闯九幽 / Route B 上行·登天门）多门奖励预告与节奏调度器
 pub struct RunDirector {
     pub biome: BiomeId,
+    /// 数据驱动的房间模板目录（来自 assets/data/rooms.ron）
+    pub rooms: RoomCatalog,
     pub templates: Vec<RoomTemplate>,
     pub depth: u32,
     pub total_rooms: u32,
@@ -28,12 +27,15 @@ impl RunDirector {
     pub const BIOME_2_ROOMS: u32 = 6;
     pub const BIOME_3_ROOMS: u32 = 4;
     pub const BIOME_4_ROOMS: u32 = 3;
-    pub const ROUTE_B_ROOMS: u32 = 3;
+    /// Route B 每生态区房间数：2 战斗 + 精英 + 商店 + 奇遇 + Boss
+    pub const ROUTE_B_ROOMS: u32 = 6;
 
-    pub fn new() -> Self {
-        Self {
+    /// 用显式数据构造（生产路径：从 RON 加载的 GameData）
+    pub fn with_rooms(rooms: RoomCatalog) -> Self {
+        let mut d = Self {
             biome: BiomeId::GhostMarket,
-            templates: ghost_market_templates(),
+            rooms,
+            templates: Vec::new(),
             depth: 1,
             total_rooms: Self::BIOME_1_ROOMS,
             last_template_id: String::new(),
@@ -42,7 +44,16 @@ impl RunDirector {
             visited_npc: false,
             visited_elite: false,
             current_reward: DoorReward::BoonThunder,
-        }
+        };
+        d.enter_biome(BiomeId::GhostMarket);
+        d
+    }
+
+    /// 便捷构造：从 assets/data 加载（失败 fail-fast）
+    pub fn new() -> Self {
+        let data = GameData::load_default()
+            .expect("[FATAL] 加载游戏配置失败，无法初始化 RunDirector");
+        Self::with_rooms(data.rooms)
     }
 
     pub fn reset(&mut self) {
@@ -51,16 +62,7 @@ impl RunDirector {
 
     pub fn enter_biome(&mut self, biome: BiomeId) {
         self.biome = biome;
-        self.templates = match biome {
-            BiomeId::GhostMarket => ghost_market_templates(),
-            BiomeId::BloodRiver => blood_river_templates(),
-            BiomeId::WrongfulCity => wrongful_city_templates(),
-            BiomeId::SenluoPalace => senluo_palace_templates(),
-            BiomeId::PaperVillage => paper_village_templates(),
-            BiomeId::ShuRoad => shu_road_templates(),
-            BiomeId::RuinedYaochi => ruined_yaochi_templates(),
-            BiomeId::SouthGate => south_gate_templates(),
-        };
+        self.templates = self.rooms.for_biome(biome).to_vec();
         self.depth = 1;
         self.total_rooms = match biome {
             BiomeId::GhostMarket => Self::BIOME_1_ROOMS,

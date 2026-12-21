@@ -1,6 +1,7 @@
 pub mod action;
 pub mod boons;
 pub mod combat;
+pub mod data_loader;
 pub mod dialogue;
 pub mod facts;
 pub mod hex_tree;

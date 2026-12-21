@@ -80,6 +80,8 @@ fn entry(
     }
 }
 
+/// 旧版硬编码基线：仅供 `data_export` 与单元测试使用。
+/// 生产运行时以 `assets/data/dialogues.ron` 为唯一数据源。
 /// 《幽冥停摆》忘川茶肆 · 优先级对话库（覆盖死因吐槽、武器评价、神敕传闻与常规闲聊）
 pub fn default_dialogues() -> Vec<DialogueEntry> {
     vec![

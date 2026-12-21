@@ -1,10 +1,9 @@
 use anyhow::{bail, Result};
-use game_core::boons::catalog::default_boon_catalog;
 use game_core::boons::graph::BoonPrereq;
 use game_core::combat::arena::{ARENA_HALF_H, ARENA_HALF_W};
-use game_core::dialogue::{default_dialogues, HUB_NPCS};
-use game_core::meta::default_arcana_catalog;
-use game_core::room::layout::{blood_river_templates, ghost_market_templates, RoomTemplate};
+use game_core::data_loader::GameData;
+use game_core::dialogue::HUB_NPCS;
+use game_core::room::layout::RoomTemplate;
 use std::collections::HashSet;
 
 fn check_prereq(prereq: &BoonPrereq, boon_ids: &HashSet<&str>, owner: &str) -> Result<()> {
@@ -58,42 +57,35 @@ fn validate_rooms(label: &str, rooms: &[RoomTemplate], seen: &mut HashSet<String
 }
 
 fn main() -> Result<()> {
+    // 从 RON 配置表加载全部静态内容（加载失败会报出文件名与行列号）
+    let data = GameData::load_default()?;
+
     // 1. 神敕校验
-    let boons = default_boon_catalog();
-    let boon_ids: HashSet<&str> = boons.iter().map(|b| b.id.as_str()).collect();
-    if boon_ids.len() != boons.len() {
+    let boon_ids: HashSet<&str> = data.boons.iter().map(|b| b.id.as_str()).collect();
+    if boon_ids.len() != data.boons.len() {
         bail!("存在重复的神敕 ID");
     }
-    for b in &boons {
+    for b in &data.boons {
         if let Some(p) = &b.prereq {
             check_prereq(p, &boon_ids, &b.id)?;
         }
     }
 
-    // 2. 双路线全部 8 大生态区（Route A 21 张 + Route B 12 张 = 33 张）房间校验
+    // 2. 双路线全部生态区房间校验（数据驱动，数量不再写死）
     let mut room_ids = HashSet::new();
-    let gm = ghost_market_templates();
-    let br = blood_river_templates();
-    let wc = game_core::room::layout::wrongful_city_templates();
-    let sl = game_core::room::layout::senluo_palace_templates();
-    let pv = game_core::room::layout::paper_village_templates();
-    let sr = game_core::room::layout::shu_road_templates();
-    let ry = game_core::room::layout::ruined_yaochi_templates();
-    let sg = game_core::room::layout::south_gate_templates();
-    validate_rooms("鬼市灯街", &gm, &mut room_ids)?;
-    validate_rooms("奈何血河", &br, &mut room_ids)?;
-    validate_rooms("枉死城", &wc, &mut room_ids)?;
-    validate_rooms("森罗大殿", &sl, &mut room_ids)?;
-    validate_rooms("纸扎荒村", &pv, &mut room_ids)?;
-    validate_rooms("雾锁蜀道", &sr, &mut room_ids)?;
-    validate_rooms("破败瑶池", &ry, &mut room_ids)?;
-    validate_rooms("南天门", &sg, &mut room_ids)?;
+    validate_rooms("鬼市灯街", &data.rooms.ghost_market, &mut room_ids)?;
+    validate_rooms("奈何血河", &data.rooms.blood_river, &mut room_ids)?;
+    validate_rooms("枉死城", &data.rooms.wrongful_city, &mut room_ids)?;
+    validate_rooms("森罗大殿", &data.rooms.senluo_palace, &mut room_ids)?;
+    validate_rooms("纸扎荒村", &data.rooms.paper_village, &mut room_ids)?;
+    validate_rooms("雾锁蜀道", &data.rooms.shu_road, &mut room_ids)?;
+    validate_rooms("破败瑶池", &data.rooms.ruined_yaochi, &mut room_ids)?;
+    validate_rooms("南天门", &data.rooms.south_gate, &mut room_ids)?;
 
     // 3. 对话脚本校验
-    let dialogues = default_dialogues();
     let npc_ids: HashSet<&str> = HUB_NPCS.iter().map(|(id, _)| *id).collect();
     let mut dlg_ids = HashSet::new();
-    for d in &dialogues {
+    for d in &data.dialogues {
         if !dlg_ids.insert(&d.id) {
             bail!("存在重复的对话 ID：`{}`", d.id);
         }
@@ -106,9 +98,8 @@ fn main() -> Result<()> {
     }
 
     // 4. 命格符盘校验
-    let arcana = default_arcana_catalog();
     let mut arcana_ids = HashSet::new();
-    for c in &arcana {
+    for c in &data.arcana {
         if !arcana_ids.insert(&c.id) {
             bail!("存在重复的符箓 ID：`{}`", c.id);
         }
@@ -118,12 +109,11 @@ fn main() -> Result<()> {
     }
 
     // 5. 天机卦象星盘（HexTree）校验
-    let hex_nodes = game_core::hex_tree::default_hex_tree_catalog();
-    let hex_ids: HashSet<&str> = hex_nodes.iter().map(|n| n.id.as_str()).collect();
-    if hex_ids.len() != hex_nodes.len() {
+    let hex_ids: HashSet<&str> = data.hex_tree.iter().map(|n| n.id.as_str()).collect();
+    if hex_ids.len() != data.hex_tree.len() {
         bail!("存在重复的星位 ID");
     }
-    for n in &hex_nodes {
+    for n in &data.hex_tree {
         if n.cost == 0 {
             bail!("星位 `{}` 消耗必须大于 0", n.id);
         }
@@ -134,17 +124,15 @@ fn main() -> Result<()> {
         }
     }
 
-    let route_a = gm.len() + br.len() + wc.len() + sl.len();
-    let route_b = pv.len() + sr.len() + ry.len() + sg.len();
     println!(
         "PASS: 校验通过 — 神敕 {} 个 | 房间 {} 张（Route A {} + Route B {}）| 对话 {} 条 | 命格符箓 {} 张 | 星位 {} 个",
-        boons.len(),
-        route_a + route_b,
-        route_a,
-        route_b,
-        dialogues.len(),
-        arcana.len(),
-        hex_nodes.len()
+        data.boons.len(),
+        data.rooms.len(),
+        data.rooms.route_a_len(),
+        data.rooms.route_b_len(),
+        data.dialogues.len(),
+        data.arcana.len(),
+        data.hex_tree.len()
     );
     Ok(())
 }

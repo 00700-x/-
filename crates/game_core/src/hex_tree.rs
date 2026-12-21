@@ -92,6 +92,8 @@ impl HexTreeState {
     }
 }
 
+/// 旧版硬编码基线：仅供 `data_export` 与单元测试使用。
+/// 生产运行时以 `assets/data/hex_tree.ron` 为唯一数据源。
 pub fn default_hex_tree_catalog() -> Vec<HexNode> {
     vec![
         HexNode {

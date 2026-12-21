@@ -1,0 +1,46 @@
+[
+    (
+        id: "hex_charge_fast",
+        name: "星位 · 速引",
+        cost: 1,
+        desc: "消耗真炁积攒「卦象」速度 +40%",
+        requires_any: [],
+    ),
+    (
+        id: "hex_radius_wide",
+        name: "星位 · 广镇",
+        cost: 1,
+        desc: "镇山大印震荡范围由 300 扩至 410",
+        requires_any: [
+            "hex_charge_fast",
+        ],
+    ),
+    (
+        id: "hex_power_heavy",
+        name: "星位 · 千钧",
+        cost: 1,
+        desc: "镇山大印基础伤害由 120 提至 190",
+        requires_any: [
+            "hex_charge_fast",
+        ],
+    ),
+    (
+        id: "hex_armor_shred",
+        name: "星位 · 裂岳印",
+        cost: 2,
+        desc: "镇山大印对护甲目标伤害额外 ×1.65",
+        requires_any: [
+            "hex_radius_wide",
+            "hex_power_heavy",
+        ],
+    ),
+    (
+        id: "hex_heal_echo",
+        name: "星位 · 还魂余韵",
+        cost: 1,
+        desc: "释放镇山大印时恢复 18 点气血",
+        requires_any: [
+            "hex_power_heavy",
+        ],
+    ),
+]

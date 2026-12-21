@@ -7,17 +7,16 @@ use crate::action::{
     can_cancel, next_combo_attack, ActionFrameData, ActionInput, ActionKind, ActionPhase,
     InputBuffer,
 };
-use crate::boons::catalog::default_boon_catalog;
 use crate::boons::draft::{generate_draft, DraftOption};
 use crate::boons::graph::{BoonDef, BoonLoadout, BoonRarity};
 use crate::combat::armor::Armor;
 use crate::combat::context::{DamageContext, DamageTraceStep, SourceKind};
 use crate::combat::pipeline::{resolve_damage, DamageModifier};
 use crate::combat::weapon::{behavior_for, SpecialTraitEffect, WeaponAspectId};
-use crate::dialogue::{default_dialogues, mark_seen, pick_next, DialogueEntry};
+use crate::dialogue::{mark_seen, pick_next, DialogueEntry};
 use crate::facts::WorldFacts;
-use crate::hex_tree::{default_hex_tree_catalog, HexNode, HexTreeState};
-use crate::meta::{default_arcana_catalog, ArcanaBoard, ArcanaCard, MetaSettings};
+use crate::hex_tree::{HexNode, HexTreeState};
+use crate::meta::{ArcanaBoard, ArcanaCard, MetaSettings};
 use crate::rng::SeededRngSet;
 use crate::room::director::RunDirector;
 use crate::room::layout::{
@@ -354,9 +353,10 @@ impl CombatSandbox {
     pub const OMEGA_MAGICK_COST: f32 = 25.0;
     pub const CAST_MAGICK_COST: f32 = 10.0;
 
-    pub fn new(seed: u64) -> Self {
+    /// 用显式数据构造（测试 / 生产注入路径）
+    pub fn from_data(seed: u64, data: crate::data_loader::GameData) -> Self {
         let mut rng = SeededRngSet::from_seed(seed);
-        let mut director = RunDirector::new();
+        let mut director = RunDirector::with_rooms(data.rooms);
         let start_room = director.pick_template(RoomKind::Combat, &mut rng);
 
         let mut facts = WorldFacts::default();
@@ -386,7 +386,7 @@ impl CombatSandbox {
             kills: 0,
             next_enemy_id: 1,
             rng,
-            catalog: default_boon_catalog(),
+            catalog: data.boons,
             boons: BoonLoadout::new(4),
             draft_options: Vec::new(),
             draft_pending: false,
@@ -395,22 +395,29 @@ impl CombatSandbox {
             damage_logs: VecDeque::with_capacity(24),
             god_mode: false,
             infinite_magick: false,
-            arcana_catalog: default_arcana_catalog(),
+            arcana_catalog: data.arcana,
             arcana_board: ArcanaBoard::default(),
             meta_settings: MetaSettings::default(),
-            dialogues: default_dialogues(),
+            dialogues: data.dialogues,
             active_dialogue: None,
             arcana_open: false,
             save_dirty_meta: false,
             save_dirty_run: false,
             weapon_aspect: WeaponAspectId::default(),
             selected_route: RouteId::default(),
-            hex_catalog: default_hex_tree_catalog(),
+            hex_catalog: data.hex_tree,
             hex_tree: HexTreeState::default(),
             hex_tree_open: false,
         };
         s.apply_arcana_bonuses_to_fresh_run();
         s
+    }
+
+    /// 便捷构造：从 assets/data 加载全部配置（失败 fail-fast）
+    pub fn new(seed: u64) -> Self {
+        let data = crate::data_loader::GameData::load_default()
+            .expect("[FATAL] 加载游戏配置失败，无法初始化 CombatSandbox");
+        Self::from_data(seed, data)
     }
 
     pub fn effective_damage_reduction(&self) -> f32 {

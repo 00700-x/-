@@ -1,0 +1,376 @@
+[
+    (
+        id: "mp_killed_by_wuchang",
+        npc: "mengpo",
+        priority: 100,
+        once: true,
+        required_flags: [
+            "killed_by_boss_wuchang",
+        ],
+        min_counters: [],
+        lines: [
+            ("孟婆", "哟，老谢那根哭丧棒的印子还印在脑门上呢？来，这碗加了薄荷的，去去火。"),
+            ("游方判官", "他们两个一远一近还玩合击，按律不算合规考官吧！"),
+            ("孟婆", "规矩是死的，鬼门关是活的。下次先破一个的甲，别让另一个逮着空子放符。"),
+        ],
+    ),
+    (
+        id: "mp_cleared_biome1",
+        npc: "mengpo",
+        priority: 95,
+        once: true,
+        required_flags: [
+            "cleared_biome_1",
+        ],
+        min_counters: [],
+        lines: [
+            ("孟婆", "真叫你把鬼市灯街打穿了？老谢刚托梦跟我抱怨，说他帽子都让你墨迹染黑了。"),
+            ("孟婆", "歇口气喝碗茶，再往下就是奈何血河了，岁星轮回仪到底卡在哪儿，咱们总得查明白。"),
+        ],
+    ),
+    (
+        id: "mp_duo_thunder_fire",
+        npc: "mengpo",
+        priority: 65,
+        once: true,
+        required_flags: [
+            "has_duo_thunder_fire",
+        ],
+        min_counters: [],
+        lines: [
+            ("孟婆", "听说你上回在鬼市里用天雷点着了司灶的丹炉？连天庭茶馆都传遍了。"),
+            ("孟婆", "雷火炼殿虽好，别把我后院那口汤锅也劈漏了就行。"),
+        ],
+    ),
+    (
+        id: "mp_first_death",
+        npc: "mengpo",
+        priority: 85,
+        once: true,
+        required_flags: [],
+        min_counters: [
+            ("death_count", 1),
+        ],
+        lines: [
+            ("孟婆", "头一回从还魂汤池里爬出来？把头上的当归叶子摘摘，别滴得满屋都是。"),
+            ("孟婆", "岁星轮回仪一停，不灭阴籍反倒成了护身符。多去闯几回，老身管够热茶。"),
+        ],
+    ),
+    (
+        id: "mp_idle_1",
+        npc: "mengpo",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("孟婆", "还魂汤池今日添了桂花，摔回来记得先擦脚再坐板凳。"),
+        ],
+    ),
+    (
+        id: "mp_idle_2",
+        npc: "mengpo",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("孟婆", "天门封着，诸神只好借香火符箓给你。记着人家一份情，回来好还。"),
+        ],
+    ),
+    (
+        id: "mp_idle_3",
+        npc: "mengpo",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("孟婆", "鬼市那帮纸扎游卒，看着吓人，其实最怕你那手泼墨重劈。"),
+        ],
+    ),
+    (
+        id: "oyz_brush_runs3",
+        npc: "ouyezi",
+        priority: 70,
+        once: true,
+        required_flags: [
+            "equipped_weapon:judge_brush",
+        ],
+        min_counters: [
+            ("runs_count", 3),
+        ],
+        lines: [
+            ("欧冶子残魂", "你拿这支判官笔当烧火棍使呢？蓄力的时候沉住气，墨汁飞我炉子里了！"),
+            ("游方判官", "前辈，这朱砂敕印拍出去太重，震得我手腕发麻。"),
+            ("欧冶子残魂", "那是你没借着『缩地成寸』卸力！后摇该闪就闪，别死扛。"),
+        ],
+    ),
+    (
+        id: "oyz_cleared_b1",
+        npc: "ouyezi",
+        priority: 80,
+        once: true,
+        required_flags: [
+            "cleared_biome_1",
+        ],
+        min_counters: [],
+        lines: [
+            ("欧冶子残魂", "能敲开范无救那副铜枷，这笔锋算是开了刃了。"),
+            ("欧冶子残魂", "等我把炉火再旺一旺，兴许能把钟馗的铜钱锁链也熔进这器灵里。"),
+        ],
+    ),
+    (
+        id: "oyz_idle_1",
+        npc: "ouyezi",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("欧冶子残魂", "第三段泼墨重劈留下的墨迹，接特技『墨刃穿刺』能溅射一大片，别浪费。"),
+        ],
+    ),
+    (
+        id: "oyz_idle_2",
+        npc: "ouyezi",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("欧冶子残魂", "铜甲夜叉有护甲时是霸体，硬砸不如先聚气拍一记朱砂敕印。"),
+        ],
+    ),
+    (
+        id: "oyz_idle_3",
+        npc: "ouyezi",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("欧冶子残魂", "要是将来凑齐玄铁折扇和勾魂双锁，老夫倒想看看你能折腾出什么花样。"),
+        ],
+    ),
+    (
+        id: "wp_deaths_5",
+        npc: "wenpan",
+        priority: 75,
+        once: true,
+        required_flags: [
+            "god_mode_off",
+        ],
+        min_counters: [
+            ("death_count", 5),
+        ],
+        lines: [
+            ("文判官", "连着五回连鬼市牌坊都没出，要不要我悄悄给阳间托个梦，让他们多给你烧两捆香？"),
+            ("文判官", "『人间香火』就在案头，开了每死一次多两成减伤，不丢人。"),
+        ],
+    ),
+    (
+        id: "wp_cleared_b1",
+        npc: "wenpan",
+        priority: 85,
+        once: true,
+        required_flags: [
+            "cleared_biome_1",
+        ],
+        min_counters: [],
+        lines: [
+            ("文判官", "功绩簿上已给你记了一笔：『鬼市灯街通行』。"),
+            ("文判官", "若嫌不够刺激，可试试勾上几条『天劫契』，赏格翻倍。"),
+        ],
+    ),
+    (
+        id: "wp_duo_rumor",
+        npc: "wenpan",
+        priority: 60,
+        once: true,
+        required_flags: [
+            "has_duo_thunder_fire",
+        ],
+        min_counters: [],
+        lines: [
+            ("文判官", "雷部天尊托我带话：上回你借他的雷点灶王爷的火——干得漂亮，下回再来！"),
+        ],
+    ),
+    (
+        id: "wp_idle_1",
+        npc: "wenpan",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("文判官", "账本上写着呢：鬼市每间房门上的徽记都是预告，缺钱走香火袋，缺战力走神敕门。"),
+        ],
+    ),
+    (
+        id: "wp_idle_2",
+        npc: "wenpan",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("文判官", "鬼市货摊的盲盒虽然靠手气，但能压栈三选一，算下来比单买划算。"),
+        ],
+    ),
+    (
+        id: "wp_idle_3",
+        npc: "wenpan",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("文判官", "岁星轮回仪停一日，我这本流水账就厚三寸，你可抓紧点儿。"),
+        ],
+    ),
+    (
+        id: "gx_first_visit",
+        npc: "guanxing",
+        priority: 90,
+        once: true,
+        required_flags: [],
+        min_counters: [
+            ("runs_count", 1),
+        ],
+        lines: [
+            ("观星道人", "贫道夜观紫微，见你命格缺角却带阴籍不灭之相。"),
+            ("观星道人", "这面『命格符盘』只有十点神识上限，切莫贪多，懂得取舍方能破境。"),
+        ],
+    ),
+    (
+        id: "gx_duo_thunder_fire",
+        npc: "guanxing",
+        priority: 65,
+        once: true,
+        required_flags: [
+            "has_duo_thunder_fire",
+        ],
+        min_counters: [],
+        lines: [
+            ("观星道人", "金火交战本是大凶，你偏偏凑成『雷火炼殿』，真乃奇人也。"),
+        ],
+    ),
+    (
+        id: "gx_idle_1",
+        npc: "guanxing",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("观星道人", "每耗一缕真炁，卦象便盈一分。满槽之际，一记『镇山大印』可定乾坤。"),
+        ],
+    ),
+    (
+        id: "gx_idle_2",
+        npc: "guanxing",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("观星道人", "集齐三枚金系神敕可引动『锐金破邪』，小招也能拍出三十点实打实的力道。"),
+        ],
+    ),
+    (
+        id: "gx_idle_3",
+        npc: "guanxing",
+        priority: 10,
+        once: false,
+        required_flags: [],
+        min_counters: [],
+        lines: [
+            ("观星道人", "出门前记得调整命格符盘，神识虽有限，配对了却胜过蛮力十倍。"),
+        ],
+    ),
+    (
+        id: "mp_cleared_route_b",
+        npc: "mengpo",
+        priority: 98,
+        once: true,
+        required_flags: [
+            "cleared_route_b",
+        ],
+        min_counters: [],
+        lines: [
+            ("孟婆", "你连南天门都掀翻了？难怪今早忘川茶汤自己沸了三回。"),
+            ("游方判官", "天门镇守巨灵那三连枪阵着实难缠，好在镇山大印撑住了。"),
+            ("孟婆", "上穷碧落下黄泉，两头都通了，离岁星轮回仪重启也不远了。"),
+        ],
+    ),
+    (
+        id: "mp_earth_boon",
+        npc: "mengpo",
+        priority: 68,
+        once: true,
+        required_flags: [
+            "has_earth_boon",
+        ],
+        min_counters: [],
+        lines: [
+            ("孟婆", "后土娘娘很少借力给阴司的人，看来她老人家也嫌岁星停太久了。"),
+            ("孟婆", "厚土金身配着人间香火，扛揍得很，别忘了还是得躲开二阶段弹幕。"),
+        ],
+    ),
+    (
+        id: "oz_earth_water_mud",
+        npc: "ouyezi",
+        priority: 68,
+        once: true,
+        required_flags: [
+            "has_duo_earth_water",
+        ],
+        min_counters: [],
+        lines: [
+            ("欧冶子残魂", "后土泥浆配四海浪涛？好家伙，这叫『覆水成泥』，连剑锋都要陷进去。"),
+            ("欧冶子残魂", "兵刃之道重在势，能把敌人困在泥沼里慢慢敲，才是上乘手艺。"),
+        ],
+    ),
+    (
+        id: "wp_route_b_ledger",
+        npc: "wenpan",
+        priority: 85,
+        once: true,
+        required_flags: [
+            "cleared_route_b",
+        ],
+        min_counters: [],
+        lines: [
+            ("文判官", "阴司账本还没算清，你倒把南天门也捅了个窟窿，天庭今早递来三箱照会！"),
+            ("文判官", "算了算了，记在『岁星停摆 · 紧急稽查』名下，阎罗爷也挑不出刺儿。"),
+        ],
+    ),
+    (
+        id: "gx_hex_tree_hint",
+        npc: "guanxing",
+        priority: 75,
+        once: true,
+        required_flags: [],
+        min_counters: [
+            ("runs_count", 2),
+        ],
+        lines: [
+            ("观星道人", "你既已出巡数回，可曾留意案头那张『观星台 · 天机卦象』星盘（按 F3 开启）？"),
+            ("观星道人", "斩灭精英与首领便能凝出星位点，用来淬炼『镇山大印』的威力与范围。"),
+        ],
+    ),
+    (
+        id: "gx_duo_earth_fire",
+        npc: "guanxing",
+        priority: 68,
+        once: true,
+        required_flags: [
+            "has_duo_earth_fire",
+        ],
+        min_counters: [],
+        lines: [
+            ("观星道人", "地脉裂变，灶火成岩——『地火熔岩』之象！重击与大印劈在业火身上，威力陡增。"),
+        ],
+    ),
+]

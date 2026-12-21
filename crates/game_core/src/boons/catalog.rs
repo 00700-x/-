@@ -1,5 +1,7 @@
 use crate::boons::graph::{BoonDef, BoonPrereq, BoonSlot, BoonTier};
 
+/// 旧版硬编码基线：仅供 `data_export` 重新生成 RON 与单元测试使用。
+/// 生产运行时以 `assets/data/boons.ron` 为唯一数据源，修改内容请改 RON 文件。
 /// 《幽冥停摆》六大神明总池：
 /// - 雷部天尊（metal / 金雷）
 /// - 司灶神君（fire / 火）

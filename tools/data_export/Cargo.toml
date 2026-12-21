@@ -1,0 +1,10 @@
+[package]
+name = "data_export"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+game_core = { path = "../../crates/game_core" }
+ron.workspace = true
+anyhow.workspace = true
+serde.workspace = true

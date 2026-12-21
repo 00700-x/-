@@ -58,6 +58,8 @@ impl ArcanaBoard {
     }
 }
 
+/// 旧版硬编码基线：仅供 `data_export` 与单元测试使用。
+/// 生产运行时以 `assets/data/arcana.ron` 为唯一数据源。
 pub fn default_arcana_catalog() -> Vec<ArcanaCard> {
     vec![
         ArcanaCard {

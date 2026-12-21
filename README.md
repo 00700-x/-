@@ -9,7 +9,8 @@ crates/
   game_core/          # 零渲染纯逻辑核心（固定 60Hz、可确定性复现 SeededRngSet）
     src/boons/        # 六大神明总池（30 道神敕、prereq DAG、双重/传说/五行共鸣）
     src/combat/       # 5 阶段伤害管线 + Trace、输入缓冲、取消矩阵、4 种法器形态
-    src/room/         # 双路线 8 大生态区、33 张手工房模板、RunDirector 调度器
+    src/room/         # 双路线 8 大生态区、45 张手工房模板、RunDirector 调度器
+    src/data_loader.rs# RON 配置表加载器（GameData，加载失败 fail-fast 并报行列号）
     src/hex_tree.rs   # 观星台 · 天机卦象星盘（镇山大印 5 节点分支）
     src/dialogue.rs   # 忘川茶肆优先级剧情对话系统（WorldFacts 驱动）
     src/meta.rs       # 命格符盘（容量上限）、人间香火渐进减伤、天劫契
@@ -17,17 +18,31 @@ crates/
   game_app/           # Bevy 表现层（宣纸水墨着色器、程序化 WAV 音效、bevy_egui 中文 UI）
     src/plugins/      # 战斗沙盒、水墨 Shader、程序化音效、调试/构筑/星盘面板
     src/vfx_rng.rs    # 与核心逻辑隔离的视觉/音效随机源
+assets/data/          # ★ 数据驱动：全部静态内容的唯一数据源
+  boons.ron           # 30 道神敕（6 神明 + 双重/传说/五行共鸣）
+  rooms.ron           # 45 张房间（Route A 21 + Route B 24，按生态区分组）
+  dialogues.ron       # 29 条忘川茶肆对话
+  arcana.ron          # 6 张命格符箓
+  hex_tree.ron        # 5 个星位
 tools/
-  data_validator/     # CI/本地静态数据校验工具（神敕、房间、对话、符箓、星盘）
+  data_export/        # 从旧版硬编码构造函数导出 RON 基线（结构升级时可重跑）
+  data_validator/     # CI/本地静态数据校验工具（读 RON，校验神敕/房间/对话/符箓/星盘）
 docs/
   GDD.md              # 剧情与系统设计文档
 ```
 
+## 数据驱动说明
+
+所有静态内容（神敕、房间、对话、符箓、星位）均在 `assets/data/*.ron` 中维护，
+逻辑代码只负责读取与执行，不再硬编码内容表。修改内容只需编辑对应 RON 文件，
+无需改动 Rust 逻辑；`data_validator` 会在本地与 CI 自动校验数据完整性。
+若配置写错，游戏启动时会立即 fail-fast，并打印出错文件名与行列号。
+
 ## 核心特性
 
-- **双路线 · 八大生态区（33 张手工房间）**
+- **双路线 · 八大生态区（45 张手工房间）**
   - **下行 · 闯九幽（Route A，21 室）**：鬼市灯街（黑白无常）→ 奈何血河（河伯化身）→ 枉死城（钟馗试炼）→ 森罗大殿（阎罗天子）
-  - **上行 · 登天门（Route B，12 室）**：纸扎荒村（纸嫁衣）→ 雾锁蜀道（雾鹤仙）→ 破败瑶池（堕仙）→ 南天门（天兵统帅）
+  - **上行 · 登天门（Route B，24 室）**：纸扎荒村（纸嫁衣）→ 雾锁蜀道（雾鹤仙）→ 破败瑶池（堕仙）→ 南天门（天兵统帅）
 - **六大神明 · 30 道神敕**：雷部天尊（金雷）、司灶神君（火）、四海龙君（水）、山鬼·句芒（木）、后土娘娘（土）、太阴星君（阴月），含跨系双重神敕（`雷火炼殿`、`焦土惊雷`、`覆水成泥`、`地火熔岩`）、传说神敕与五行共鸣。
 - **四种法器形态**：`判官笔 · 崔府君`、`判官笔 · 钟馗`、`铁扇`、`勾魂锁`。
 - **天机卦象星盘（`F3`）**：精英与首领清房奖励星位点，强化「镇山大印」充能、范围、伤害、破甲与回血。
@@ -58,8 +73,11 @@ docs/
 # 运行核心逻辑单元测试（零渲染依赖，0 warning）
 cargo test -p game_core
 
-# 运行静态数据校验工具
+# 运行静态数据校验工具（读 assets/data/*.ron）
 cargo run -p data_validator
+
+# 从硬编码基线重新导出 RON 配置表（结构升级时使用）
+cargo run -p data_export
 
 # 快速检查游戏客户端编译
 cargo check -p game_app --features bevy/dynamic_linking

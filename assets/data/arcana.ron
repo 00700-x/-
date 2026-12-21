@@ -1,0 +1,38 @@
+[
+    (
+        id: "arcana_vitality",
+        name: "长生符",
+        cost: 2,
+        desc: "初始气血上限 +35",
+    ),
+    (
+        id: "arcana_qi",
+        name: "吐纳符",
+        cost: 3,
+        desc: "真炁自然回复速度 +6 点/秒",
+    ),
+    (
+        id: "arcana_dice",
+        name: "天机骰",
+        cost: 2,
+        desc: "每局重随次数 +2",
+    ),
+    (
+        id: "arcana_swift",
+        name: "神行符",
+        cost: 2,
+        desc: "移动与踏罡疾行速度 +18%",
+    ),
+    (
+        id: "arcana_seal",
+        name: "镇狱符",
+        cost: 4,
+        desc: "Ω 蓄力技与镇山大印伤害 +25%",
+    ),
+    (
+        id: "arcana_wealth",
+        name: "招财符",
+        cost: 3,
+        desc: "开局携带香火钱 +45",
+    ),
+]
