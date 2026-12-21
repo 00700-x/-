@@ -135,6 +135,7 @@ pub struct Enemy {
     pub sprint_proc_cd: f32,
     pub ranged_shot_done: bool,
     pub vulnerable_timer: f32,
+    pub phase2: bool,
 }
 
 /// 敌方弹幕（白无常·谢必安 长舌魂符）
@@ -793,6 +794,7 @@ impl CombatSandbox {
             sprint_proc_cd: 0.0,
             ranged_shot_done: false,
             vulnerable_timer: 0.0,
+            phase2: false,
         });
     }
 
@@ -2030,6 +2032,30 @@ impl CombatSandbox {
             enemy.sprint_proc_cd = (enemy.sprint_proc_cd - FIXED_DT).max(0.0);
             enemy.vulnerable_timer = (enemy.vulnerable_timer - FIXED_DT).max(0.0);
 
+            if enemy.kind.is_boss() && !enemy.phase2 && enemy.hp > 0.0 && enemy.hp <= enemy.max_hp * 0.5 {
+                enemy.phase2 = true;
+                enemy.flash_timer = 0.25;
+                events.push(CombatEvent::BossAssist {
+                    pos: enemy.pos,
+                    label: "二阶段 · 狂澜",
+                });
+                let burst_count = match enemy.kind {
+                    EnemyKind::YanluoBoss | EnemyKind::HeavenMarshalBoss => 12usize,
+                    _ => 8usize,
+                };
+                for i in 0..burst_count {
+                    let angle = (i as f32) * (std::f32::consts::TAU / burst_count as f32);
+                    let d = Vec2::from_angle(angle);
+                    new_projectiles.push(Projectile {
+                        pos: enemy.pos + d * 36.0,
+                        vel: d * 320.0,
+                        radius: 11.0,
+                        damage: 16.0,
+                        life: 2.8,
+                    });
+                }
+            }
+
             if enemy.karma_fire_stacks > 0 {
                 enemy.karma_fire_tick -= FIXED_DT;
                 if enemy.karma_fire_tick <= 0.0 {
@@ -2121,16 +2147,54 @@ impl CombatSandbox {
                         if !enemy.ranged_shot_done {
                             enemy.ranged_shot_done = true;
                             let base_angle = enemy.facing.to_angle();
-                            for i in 0..count {
-                                let angle = base_angle + (i as f32) * (std::f32::consts::TAU / count as f32);
+                            let actual_count = if enemy.phase2 {
+                                match enemy.kind {
+                                    EnemyKind::YanluoBoss => 12,
+                                    EnemyKind::HeavenMarshalBoss => 14,
+                                    _ => count + 4,
+                                }
+                            } else {
+                                count
+                            };
+                            let actual_speed = if enemy.phase2 { speed * 1.22 } else { speed };
+                            for i in 0..actual_count {
+                                let angle =
+                                    base_angle + (i as f32) * (std::f32::consts::TAU / actual_count as f32);
                                 let d = Vec2::from_angle(angle);
                                 new_projectiles.push(Projectile {
                                     pos: enemy.pos + d * 34.0,
-                                    vel: d * speed,
+                                    vel: d * actual_speed,
                                     radius,
                                     damage: dmg,
                                     life: 2.6,
                                 });
+                            }
+                            if enemy.phase2 && enemy.kind == EnemyKind::YanluoBoss {
+                                // 阎罗天子二阶段：反向交错内环慢速魂印
+                                let offset = std::f32::consts::PI / 8.0;
+                                for i in 0..8usize {
+                                    let angle = base_angle + offset + (i as f32) * (std::f32::consts::TAU / 8.0);
+                                    let d = Vec2::from_angle(angle);
+                                    new_projectiles.push(Projectile {
+                                        pos: enemy.pos + d * 24.0,
+                                        vel: d * (speed * 0.72),
+                                        radius: radius + 2.0,
+                                        damage: dmg,
+                                        life: 3.1,
+                                    });
+                                }
+                            } else if enemy.phase2 && enemy.kind == EnemyKind::HeavenMarshalBoss {
+                                // 天门镇守巨灵二阶段：额外三连枪阵追击
+                                for spread in [-0.22_f32, 0.0, 0.22] {
+                                    let d = Vec2::from_angle(dir_to_player.to_angle() + spread);
+                                    new_projectiles.push(Projectile {
+                                        pos: enemy.pos + d * 38.0,
+                                        vel: d * (speed * 1.45),
+                                        radius: 10.0,
+                                        damage: dmg,
+                                        life: 2.4,
+                                    });
+                                }
                             }
                         }
                     }
@@ -2206,6 +2270,9 @@ impl CombatSandbox {
                             EnemyKind::FallenImmortalBoss => 0.58,
                             EnemyKind::HeavenMarshalBoss => 0.70,
                         };
+                        if enemy.phase2 {
+                            enemy.state_timer *= 0.75;
+                        }
                     }
                 }
                 EnemyAiState::Recover => {
@@ -2547,5 +2614,19 @@ mod tests {
         s.deal_damage_to_enemy(black_id, 200.0, Vec2::ZERO, true, HitElement::Thunder, 0, &mut evs);
         assert!(evs.iter().any(|e| matches!(e, CombatEvent::BossAssist { .. })));
         assert!(!s.projectiles.is_empty());
+    }
+
+    #[test]
+    fn boss_enters_phase2_at_half_hp_and_fires_burst() {
+        let mut s = CombatSandbox::new(42);
+        s.start_new_run();
+        let _ = s.jump_to_biome(BiomeId::SenluoPalace, RoomKind::Boss);
+        assert_eq!(s.enemies[0].kind, EnemyKind::YanluoBoss);
+        assert!(!s.enemies[0].phase2);
+        s.enemies[0].hp = s.enemies[0].max_hp * 0.45;
+        let evs = s.tick(FrameInput::default());
+        assert!(s.enemies[0].phase2);
+        assert!(evs.iter().any(|e| matches!(e, CombatEvent::BossAssist { label, .. } if *label == "二阶段 · 狂澜")));
+        assert_eq!(s.projectiles.len(), 12);
     }
 }
