@@ -84,6 +84,11 @@ fn sync_ink_tint(
         BiomeId::BloodRiver => (0.07, 0.17, 0.18, 0.36),
         BiomeId::WrongfulCity => (0.20, 0.09, 0.07, 0.38),
         BiomeId::SenluoPalace => (0.10, 0.08, 0.12, 0.42),
+        // Route B 上行·登天门：苍白 / 金红反差
+        BiomeId::PaperVillage => (0.24, 0.20, 0.18, 0.32),
+        BiomeId::ShuRoad => (0.20, 0.23, 0.24, 0.28),
+        BiomeId::RuinedYaochi => (0.28, 0.22, 0.12, 0.30),
+        BiomeId::SouthGate => (0.32, 0.16, 0.10, 0.34),
     };
     mat.tint_r = r;
     mat.tint_g = g;

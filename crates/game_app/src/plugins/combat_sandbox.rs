@@ -9,6 +9,7 @@ use game_core::room::layout::DoorReward;
 use game_core::state::RunFlow;
 use rand::Rng;
 
+use crate::plugins::audio::{PendingSfx, SfxKind};
 use crate::vfx_rng::VfxRng;
 
 // 《幽冥停摆》鬼市灯街配色
@@ -293,6 +294,7 @@ fn step_sandbox(
     mut sandbox: ResMut<SandboxRes>,
     mut view: ResMut<ViewState>,
     mut vfx_rng: ResMut<VfxRng>,
+    mut sfx: ResMut<PendingSfx>,
 ) {
     if matches!(sandbox.0.state_stack.flow, RunFlow::Hub | RunFlow::Settlement)
         || sandbox.0.state_stack.is_combat_paused()
@@ -362,7 +364,7 @@ fn step_sandbox(
     }
 
     for ev in events {
-        handle_combat_event(&mut commands, ev, &mut view, &mut vfx_rng);
+        handle_combat_event(&mut commands, ev, &mut view, &mut vfx_rng, &mut sfx);
     }
 }
 
@@ -371,9 +373,13 @@ fn handle_combat_event(
     ev: CombatEvent,
     view: &mut ViewState,
     vfx_rng: &mut VfxRng,
+    sfx: &mut PendingSfx,
 ) {
     match ev {
         CombatEvent::ActionStarted { kind, pos, dir } => {
+            if !matches!(kind, ActionKind::Dash | ActionKind::Cast) {
+                sfx.0.push(SfxKind::Slash);
+            }
             let (radius, color, life, wide) = match kind {
                 ActionKind::Attack1 | ActionKind::Attack2 => (98.0, INK_DEEP, 0.16, false),
                 ActionKind::Attack3 => (128.0, VERMILION, 0.24, true),
@@ -411,6 +417,7 @@ fn handle_combat_event(
             element_tag,
             ..
         } => {
+            sfx.0.push(SfxKind::Hit);
             view.shake_intensity = view.shake_intensity.max(if heavy { 6.0 } else { 2.5 });
             let color = if armored {
                 THUNDER_GOLD
@@ -439,6 +446,7 @@ fn handle_combat_event(
             ));
         }
         CombatEvent::LightningArc { from, to } => {
+            sfx.0.push(SfxKind::Lightning);
             commands.spawn(LightningBoltVfx {
                 from,
                 to,
@@ -447,6 +455,7 @@ fn handle_combat_event(
             });
         }
         CombatEvent::FireDetonate { pos, radius } => {
+            sfx.0.push(SfxKind::FireBlast);
             view.shake_intensity = view.shake_intensity.max(7.5);
             spawn_ink_burst(commands, pos, Vec2::ZERO, 16, KARMA_FIRE, vfx_rng);
             commands.spawn(ShockwaveRing {
@@ -458,6 +467,7 @@ fn handle_combat_event(
             });
         }
         CombatEvent::ArmorBreak { pos, .. } => {
+            sfx.0.push(SfxKind::ArmorBreak);
             view.shake_intensity = view.shake_intensity.max(12.0);
             spawn_ink_burst(commands, pos, Vec2::ZERO, 22, THUNDER_GOLD, vfx_rng);
             commands.spawn(ShockwaveRing {
@@ -540,6 +550,7 @@ fn handle_combat_event(
             spawn_ink_burst(commands, pos, Vec2::ZERO, 12, color, vfx_rng);
         }
         CombatEvent::HexCast { pos, radius } => {
+            sfx.0.push(SfxKind::MountainSeal);
             view.shake_intensity = view.shake_intensity.max(16.0);
             spawn_ink_burst(commands, pos, Vec2::ZERO, 36, INK_DEEP, vfx_rng);
             spawn_ink_burst(commands, pos, Vec2::ZERO, 22, VERMILION, vfx_rng);
@@ -565,6 +576,7 @@ fn handle_combat_event(
             ));
         }
         CombatEvent::RoomCleared { .. } => {
+            sfx.0.push(SfxKind::RoomClear);
             commands.spawn((
                 FloatingText {
                     vel: Vec2::new(0.0, 18.0),
@@ -728,6 +740,10 @@ fn update_hud(
         game_core::room::layout::BiomeId::BloodRiver => Color::srgb(0.86, 0.91, 0.91),
         game_core::room::layout::BiomeId::WrongfulCity => Color::srgb(0.94, 0.89, 0.85),
         game_core::room::layout::BiomeId::SenluoPalace => Color::srgb(0.89, 0.87, 0.90),
+        game_core::room::layout::BiomeId::PaperVillage => Color::srgb(0.97, 0.94, 0.93),
+        game_core::room::layout::BiomeId::ShuRoad => Color::srgb(0.94, 0.95, 0.96),
+        game_core::room::layout::BiomeId::RuinedYaochi => Color::srgb(0.96, 0.93, 0.84),
+        game_core::room::layout::BiomeId::SouthGate => Color::srgb(0.96, 0.90, 0.84),
     };
     let p = &sandbox.0.player;
     if let Ok(mut node) = hp_q.get_single_mut() {
@@ -877,6 +893,10 @@ fn render_sandbox_gizmos(
                 EnemyKind::RiverGod => Color::srgb(0.14, 0.34, 0.38),
                 EnemyKind::ZhongKuiBoss => Color::srgb(0.32, 0.14, 0.12),
                 EnemyKind::YanluoBoss => Color::srgb(0.14, 0.08, 0.16),
+                EnemyKind::PaperBrideBoss => Color::srgb(0.76, 0.22, 0.24),
+                EnemyKind::MistCraneBoss => Color::srgb(0.82, 0.86, 0.88),
+                EnemyKind::FallenImmortalBoss => Color::srgb(0.78, 0.62, 0.26),
+                EnemyKind::HeavenMarshalBoss => Color::srgb(0.88, 0.54, 0.18),
             }
         };
         gizmos.circle_2d(e.pos, e.radius, body_color);
@@ -896,6 +916,9 @@ fn render_sandbox_gizmos(
             gizmos.circle_2d(e.pos, e.radius - 6.0, THUNDER_GOLD);
             gizmos.circle_2d(e.pos, e.radius - 12.0, VERMILION);
             gizmos.circle_2d(e.pos, e.radius * 0.35, PAPER_FLASH);
+        } else if e.kind.is_boss() {
+            gizmos.circle_2d(e.pos, e.radius - 7.0, PAPER_FLASH);
+            gizmos.circle_2d(e.pos, e.radius * 0.4, VERMILION);
         }
 
         if let Some(armor) = &e.armor {
@@ -936,6 +959,10 @@ fn render_sandbox_gizmos(
                 EnemyKind::YanluoBoss => {
                     gizmos.circle_2d(e.pos, e.radius + 34.0, VERMILION.with_alpha(0.95));
                     gizmos.circle_2d(e.pos, e.radius + 22.0, THUNDER_GOLD.with_alpha(0.85));
+                }
+                _ => {
+                    gizmos.circle_2d(e.pos, e.radius + 30.0, THUNDER_GOLD.with_alpha(0.9));
+                    gizmos.circle_2d(e.pos, e.radius + 18.0, VERMILION.with_alpha(0.85));
                 }
             }
         }

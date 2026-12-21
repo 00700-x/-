@@ -4,11 +4,12 @@ use rand::Rng;
 
 use crate::rng::SeededRngSet;
 use crate::room::layout::{
-    blood_river_templates, ghost_market_templates, senluo_palace_templates,
+    blood_river_templates, ghost_market_templates, paper_village_templates,
+    ruined_yaochi_templates, senluo_palace_templates, shu_road_templates, south_gate_templates,
     wrongful_city_templates, BiomeId, DoorReward, ExitDoor, RoomKind, RoomTemplate,
 };
 
-/// 多生态区（Route A 下行·闯九幽 4 大区）多门奖励预告与节奏调度器
+/// 多生态区（Route A 下行·闯九幽 / Route B 上行·登天门）多门奖励预告与节奏调度器
 pub struct RunDirector {
     pub biome: BiomeId,
     pub templates: Vec<RoomTemplate>,
@@ -27,6 +28,7 @@ impl RunDirector {
     pub const BIOME_2_ROOMS: u32 = 6;
     pub const BIOME_3_ROOMS: u32 = 4;
     pub const BIOME_4_ROOMS: u32 = 3;
+    pub const ROUTE_B_ROOMS: u32 = 3;
 
     pub fn new() -> Self {
         Self {
@@ -54,6 +56,10 @@ impl RunDirector {
             BiomeId::BloodRiver => blood_river_templates(),
             BiomeId::WrongfulCity => wrongful_city_templates(),
             BiomeId::SenluoPalace => senluo_palace_templates(),
+            BiomeId::PaperVillage => paper_village_templates(),
+            BiomeId::ShuRoad => shu_road_templates(),
+            BiomeId::RuinedYaochi => ruined_yaochi_templates(),
+            BiomeId::SouthGate => south_gate_templates(),
         };
         self.depth = 1;
         self.total_rooms = match biome {
@@ -61,6 +67,10 @@ impl RunDirector {
             BiomeId::BloodRiver => Self::BIOME_2_ROOMS,
             BiomeId::WrongfulCity => Self::BIOME_3_ROOMS,
             BiomeId::SenluoPalace => Self::BIOME_4_ROOMS,
+            BiomeId::PaperVillage
+            | BiomeId::ShuRoad
+            | BiomeId::RuinedYaochi
+            | BiomeId::SouthGate => Self::ROUTE_B_ROOMS,
         };
         self.last_template_id.clear();
         self.last_reward = None;

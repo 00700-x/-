@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod combat_sandbox;
 pub mod debug_panel;
 pub mod ink_shader;
