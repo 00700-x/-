@@ -231,7 +231,7 @@ fn setup_hud(mut commands: Commands) {
             ..default()
         },
         Text::new(
-            "WASD Move | LMB/J Brush | RMB/K Blades | Q/E Qimen | Space Dash/Sprint | F Seal | 1/2/3 Doors | F1 Debug | F3 HexTree | R Reset | H Hitbox",
+            "WASD Move | LMB/J Brush | RMB/K Blades | Q/E Qimen | Space Dash/Sprint | F Seal | 1/2/3 Doors | Tab Build | F1 Debug | F3 HexTree | R Reset | H Hitbox",
         ),
         TextFont {
             font_size: 12.0,

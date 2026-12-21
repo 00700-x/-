@@ -12,6 +12,7 @@ use crate::save_store::SavePaths;
 #[derive(Resource, Default)]
 pub struct DebugUiState {
     pub open: bool,
+    pub build_open: bool,
     pub selected_rarity: usize,
     pub fonts_loaded: bool,
 }
@@ -30,6 +31,7 @@ impl Plugin for DebugPanelPlugin {
                     draw_hub_overlay,
                     draw_arcana_overlay,
                     draw_hex_tree_overlay,
+                    draw_build_overlay,
                     draw_dialogue_overlay,
                     draw_door_bar,
                     draw_shop_or_npc_overlay,
@@ -100,6 +102,9 @@ fn toggle_debug_keys(
         } else {
             sandbox.0.open_hex_tree();
         }
+    }
+    if keys.just_pressed(KeyCode::Tab) {
+        ui.build_open = !ui.build_open;
     }
     if sandbox.0.active_dialogue.is_some()
         && (keys.just_pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Enter))
@@ -380,6 +385,98 @@ fn draw_hex_tree_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandbox
     }
     if close {
         sandbox.0.close_hex_tree();
+    }
+}
+
+/// 局内构筑总览（Tab）：路线、法器、命格符箓、神敕与星盘进度
+fn draw_build_overlay(
+    mut contexts: EguiContexts,
+    mut ui_state: ResMut<DebugUiState>,
+    sandbox: Res<SandboxRes>,
+) {
+    if !ui_state.build_open {
+        return;
+    }
+
+    let ctx = contexts.ctx_mut();
+    let mut close = false;
+
+    egui::Window::new("当前构筑 · 神敕总览 (Tab)")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::LEFT_TOP, egui::vec2(18.0, 96.0))
+        .default_width(360.0)
+        .show(ctx, |ui| {
+            ui.label(format!(
+                "{} · {}（第 {}/{} 室）",
+                sandbox.0.selected_route.display_name(),
+                sandbox.0.director.biome.display_name(),
+                sandbox.0.director.depth,
+                sandbox.0.director.total_rooms
+            ));
+            ui.label(format!(
+                "法器：{} | 减伤：{:.0}%",
+                sandbox.0.weapon_aspect.display_name(),
+                sandbox.0.effective_damage_reduction() * 100.0
+            ));
+            ui.label(format!(
+                "天机卦象：星位点 {} | 已点亮 {}/{}",
+                sandbox.0.hex_tree.star_points,
+                sandbox.0.hex_tree.unlocked.len(),
+                sandbox.0.hex_catalog.len()
+            ));
+            ui.separator();
+
+            ui.strong(format!("已借神敕（{} 道）：", sandbox.0.boons.owned.len()));
+            if sandbox.0.boons.owned.is_empty() {
+                ui.small("尚未借入任何神敕，清房或按 F2 请神三选一。");
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("build_boons_scroll")
+                    .max_height(210.0)
+                    .show(ui, |ui| {
+                        for owned in &sandbox.0.boons.owned {
+                            let def = sandbox.0.catalog.iter().find(|d| d.id == owned.id);
+                            let name = def.map(|d| d.name.as_str()).unwrap_or(owned.id.as_str());
+                            let summary = def.map(|d| d.summary.as_str()).unwrap_or("");
+                            ui.label(format!(
+                                "• [{}] {}（{:?} · {}）",
+                                owned.rarity.label(),
+                                name,
+                                owned.slot,
+                                owned.element
+                            ));
+                            if !summary.is_empty() {
+                                ui.small(summary);
+                            }
+                        }
+                    });
+            }
+
+            ui.separator();
+            let equipped_arcana: Vec<String> = sandbox
+                .0
+                .arcana_catalog
+                .iter()
+                .filter(|c| sandbox.0.arcana_board.is_equipped(&c.id))
+                .map(|c| c.name.clone())
+                .collect();
+            ui.label(format!(
+                "命格符盘：{}",
+                if equipped_arcana.is_empty() {
+                    "未镶嵌".to_owned()
+                } else {
+                    equipped_arcana.join(" / ")
+                }
+            ));
+
+            if ui.button("收起 [Tab]").clicked() {
+                close = true;
+            }
+        });
+
+    if close {
+        ui_state.build_open = false;
     }
 }
 
