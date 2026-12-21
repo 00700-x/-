@@ -23,9 +23,9 @@ target_sdk_version = 34
 
 [package.metadata.android.application]
 label = "幽冥停摆"
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
 
-[[package.metadata.android.application.activity]]
-name = "android.app.NativeActivity"
+[package.metadata.android.application.activity]
 orientation = "landscape"
 
 [dependencies]
