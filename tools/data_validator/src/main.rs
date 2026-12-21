@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 use game_core::boons::graph::BoonPrereq;
 use game_core::combat::arena::{ARENA_HALF_H, ARENA_HALF_W};
-use game_core::data_loader::GameData;
+use game_core::data_loader::{embedded_source, DataError, GameData, ALL_SOURCES};
 use game_core::dialogue::HUB_NPCS;
 use game_core::room::layout::RoomTemplate;
 use std::collections::HashSet;
@@ -56,8 +56,32 @@ fn validate_rooms(label: &str, rooms: &[RoomTemplate], seen: &mut HashSet<String
     Ok(())
 }
 
+/// 校验磁盘 RON 与编译期嵌入内容一致，防止「改了配置忘重编译」导致游戏读旧数据
+fn check_embedded_in_sync() -> Result<()> {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // data_validator 位于 tools/data_validator，workspace 根在 ../../ 
+    let workspace = manifest.join("../..");
+    for name in ALL_SOURCES {
+        let disk = std::fs::read_to_string(workspace.join(name))
+            .map_err(|e| anyhow::anyhow!("读取磁盘配置 `{name}` 失败: {e}"))?;
+        let embedded = embedded_source(name)
+            .ok_or_else(|| anyhow::anyhow!("数据源 `{name}` 缺少编译期嵌入内容"))?;
+        if disk != embedded {
+            return Err(DataError::OutOfSync {
+                name: (*name).to_string(),
+                detail: "磁盘文件与二进制中的嵌入数据不同".to_string(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    // 从 RON 配置表加载全部静态内容（加载失败会报出文件名与行列号）
+    // 1. 先确认磁盘配置与编译期嵌入一致（跨平台统一读嵌入数据的安全网）
+    check_embedded_in_sync()?;
+
+    // 从编译期嵌入的 RON 加载全部静态内容（加载失败会报出数据源名与行列号）
     let data = GameData::load_default()?;
 
     // 1. 神敕校验

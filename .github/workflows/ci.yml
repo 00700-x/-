@@ -17,6 +17,21 @@ jobs:
         run: cargo test -p game_core
       - name: Validate game data integrity
         run: cargo run -p data_validator
+      - name: Verify cwd-independent data loading
+        run: |
+          cargo build -p game_core --example embedded_smoke
+          cd /tmp && "$GITHUB_WORKSPACE/target/debug/examples/embedded_smoke"
+
+  android-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Check game_core compiles for Android
+        run: cargo check -p game_core --target aarch64-linux-android
 
   bevy-check:
     runs-on: ubuntu-24.04

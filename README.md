@@ -35,8 +35,19 @@ docs/
 
 所有静态内容（神敕、房间、对话、符箓、星位）均在 `assets/data/*.ron` 中维护，
 逻辑代码只负责读取与执行，不再硬编码内容表。修改内容只需编辑对应 RON 文件，
-无需改动 Rust 逻辑；`data_validator` 会在本地与 CI 自动校验数据完整性。
-若配置写错，游戏启动时会立即 fail-fast，并打印出错文件名与行列号。
+无需改动 Rust 逻辑。
+
+**编译期嵌入**：`game_core::data_loader` 通过 `include_str!` 在编译期把 5 张 RON
+表嵌入二进制，运行时不读取任何外部文件。因此 Windows / Linux / Android 行为完全一致，
+不存在「Android 上 cwd 不是项目根、APK 内 assets 不是普通文件路径」的加载失败问题。
+改完 RON 后**重新编译**即可生效；`data_validator` 会校验磁盘 RON 与嵌入内容一致，
+防止改了配置却运行旧二进制。配置写错时启动立即 fail-fast，报出数据源名与行列号。
+
+路径无关性可用冒烟测试验证：
+```bash
+cargo build -p game_core --example embedded_smoke
+cd /tmp && /path/to/target/debug/examples/embedded_smoke   # 应输出 OK
+```
 
 ## 核心特性
 
