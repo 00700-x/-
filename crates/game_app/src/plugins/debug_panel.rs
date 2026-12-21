@@ -217,8 +217,15 @@ fn draw_hub_overlay(
                     sandbox.0.selected_route = game_core::room::layout::RouteId::HeavenGate;
                     start_run = true;
                 }
-                if has_run_save && ui.button("断点续玩 (save_run.ron)").clicked() {
-                    continue_run = true;
+                if has_run_save {
+                    let resume_label = save_paths
+                        .pending_run_save
+                        .as_ref()
+                        .map(|s| format!("断点续玩 · {} 第{}室", s.biome.display_name(), s.depth))
+                        .unwrap_or_else(|| "断点续玩 (save_run.ron)".into());
+                    if ui.button(resume_label).clicked() {
+                        continue_run = true;
+                    }
                 }
             });
 
@@ -620,8 +627,17 @@ fn draw_settlement_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
         ui.label(&sandbox.0.settlement_reason);
         ui.separator();
         ui.label(format!(
-            "到达房间：{}/{}",
-            sandbox.0.director.depth, sandbox.0.director.total_rooms
+            "路线：{} · {}（第 {}/{} 室）",
+            sandbox.0.selected_route.display_name(),
+            sandbox.0.director.biome.display_name(),
+            sandbox.0.director.depth,
+            sandbox.0.director.total_rooms
+        ));
+        ui.label(format!(
+            "法器：{} | 星盘已点亮：{}/{}",
+            sandbox.0.weapon_aspect.display_name(),
+            sandbox.0.hex_tree.unlocked.len(),
+            sandbox.0.hex_catalog.len()
         ));
         ui.label(format!(
             "斩杀数：{} | 神敕数：{} | 香火钱：{}",

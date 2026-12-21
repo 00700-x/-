@@ -435,7 +435,11 @@ impl CombatSandbox {
     }
 
     pub fn unlock_hex_node(&mut self, id: &str) -> bool {
-        self.hex_tree.unlock(id, &self.hex_catalog)
+        let ok = self.hex_tree.unlock(id, &self.hex_catalog);
+        if ok && !matches!(self.state_stack.flow, RunFlow::Hub | RunFlow::MainMenu | RunFlow::Settlement) {
+            self.save_dirty_run = true;
+        }
+        ok
     }
 
     pub fn set_weapon_aspect(&mut self, aspect: WeaponAspectId) {
@@ -587,6 +591,8 @@ impl CombatSandbox {
         RunSave {
             schema_version: SAVE_SCHEMA_VERSION,
             seed: self.rng.master_seed,
+            route: self.selected_route,
+            biome: self.director.biome,
             depth: self.director.depth,
             current_reward: self.director.current_reward,
             hp: self.player.hp,
@@ -594,13 +600,19 @@ impl CombatSandbox {
             coins: self.coins,
             kills: self.kills,
             rerolls_left: self.rerolls_left,
+            weapon_aspect: self.weapon_aspect,
+            hex_tree: self.hex_tree.clone(),
             boons: self.boons.owned.clone(),
         }
     }
 
     pub fn apply_run_save(&mut self, save: RunSave) {
         self.rng = SeededRngSet::from_seed(save.seed);
-        self.director.reset();
+        self.selected_route = save.route;
+        self.weapon_aspect = save.weapon_aspect;
+        self.hex_tree = save.hex_tree;
+        self.hex_tree_open = false;
+        self.director.enter_biome(save.biome);
         self.director.depth = save.depth.clamp(1, self.director.total_rooms);
         self.director.current_reward = save.current_reward;
         self.boons.owned = save.boons;

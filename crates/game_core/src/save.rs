@@ -5,11 +5,13 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::boons::graph::OwnedBoon;
+use crate::combat::weapon::WeaponAspectId;
 use crate::facts::WorldFacts;
+use crate::hex_tree::HexTreeState;
 use crate::meta::{ArcanaBoard, MetaSettings};
-use crate::room::layout::DoorReward;
+use crate::room::layout::{BiomeId, DoorReward, RouteId};
 
-pub const SAVE_SCHEMA_VERSION: u32 = 1;
+pub const SAVE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Error)]
 pub enum SaveError {
@@ -48,6 +50,10 @@ impl Default for MetaSave {
 pub struct RunSave {
     pub schema_version: u32,
     pub seed: u64,
+    #[serde(default)]
+    pub route: RouteId,
+    #[serde(default)]
+    pub biome: BiomeId,
     pub depth: u32,
     pub current_reward: DoorReward,
     pub hp: f32,
@@ -55,6 +61,10 @@ pub struct RunSave {
     pub coins: u32,
     pub kills: u32,
     pub rerolls_left: u32,
+    #[serde(default)]
+    pub weapon_aspect: WeaponAspectId,
+    #[serde(default)]
+    pub hex_tree: HexTreeState,
     pub boons: Vec<OwnedBoon>,
 }
 
@@ -76,25 +86,27 @@ pub fn save_ron_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), SaveE
 
 pub fn load_meta(path: &Path) -> Result<MetaSave, SaveError> {
     let text = fs::read_to_string(path)?;
-    let data: MetaSave = ron::from_str(&text)?;
-    if data.schema_version != SAVE_SCHEMA_VERSION {
+    let mut data: MetaSave = ron::from_str(&text)?;
+    if data.schema_version != 1 && data.schema_version != SAVE_SCHEMA_VERSION {
         return Err(SaveError::SchemaMismatch {
             found: data.schema_version,
             expected: SAVE_SCHEMA_VERSION,
         });
     }
+    data.schema_version = SAVE_SCHEMA_VERSION;
     Ok(data)
 }
 
 pub fn load_run(path: &Path) -> Result<RunSave, SaveError> {
     let text = fs::read_to_string(path)?;
-    let data: RunSave = ron::from_str(&text)?;
-    if data.schema_version != SAVE_SCHEMA_VERSION {
+    let mut data: RunSave = ron::from_str(&text)?;
+    if data.schema_version != 1 && data.schema_version != SAVE_SCHEMA_VERSION {
         return Err(SaveError::SchemaMismatch {
             found: data.schema_version,
             expected: SAVE_SCHEMA_VERSION,
         });
     }
+    data.schema_version = SAVE_SCHEMA_VERSION;
     Ok(data)
 }
 
@@ -123,22 +135,55 @@ mod tests {
         assert!(loaded_meta.facts.has_flag("killed_by_boss_wuchang"));
         assert_eq!(loaded_meta.facts.get_counter("death_count"), 3);
 
+        let mut hex_tree = HexTreeState::default();
+        hex_tree.star_points = 3;
+        hex_tree.unlocked.insert("hex_charge_fast".into());
         let run = RunSave {
             schema_version: SAVE_SCHEMA_VERSION,
             seed: 2026,
-            depth: 4,
+            route: RouteId::HeavenGate,
+            biome: BiomeId::ShuRoad,
+            depth: 2,
             current_reward: DoorReward::BoonThunder,
             hp: 82.0,
             max_hp: 135.0,
             coins: 60,
             kills: 15,
             rerolls_left: 2,
+            weapon_aspect: WeaponAspectId::IronFan,
+            hex_tree,
             boons: Vec::new(),
         };
         save_ron_atomic(&run_path, &run).unwrap();
         let loaded_run = load_run(&run_path).unwrap();
-        assert_eq!(loaded_run.depth, 4);
+        assert_eq!(loaded_run.schema_version, SAVE_SCHEMA_VERSION);
+        assert_eq!(loaded_run.route, RouteId::HeavenGate);
+        assert_eq!(loaded_run.biome, BiomeId::ShuRoad);
+        assert_eq!(loaded_run.weapon_aspect, WeaponAspectId::IronFan);
+        assert_eq!(loaded_run.hex_tree.star_points, 3);
+        assert!(loaded_run.hex_tree.is_unlocked("hex_charge_fast"));
+        assert_eq!(loaded_run.depth, 2);
         assert_eq!(loaded_run.coins, 60);
+
+        // Verify legacy v1 save deserializes with defaults
+        let v1_ron = r#"(
+            schema_version: 1,
+            seed: 99,
+            depth: 3,
+            current_reward: BoonStove,
+            hp: 70.0,
+            max_hp: 100.0,
+            coins: 40,
+            kills: 5,
+            rerolls_left: 1,
+            boons: [],
+        )"#;
+        fs::write(&run_path, v1_ron).unwrap();
+        let migrated = load_run(&run_path).unwrap();
+        assert_eq!(migrated.schema_version, SAVE_SCHEMA_VERSION);
+        assert_eq!(migrated.route, RouteId::Underworld);
+        assert_eq!(migrated.biome, BiomeId::GhostMarket);
+        assert_eq!(migrated.hex_tree.star_points, 1);
 
         let _ = fs::remove_dir_all(&dir);
     }
