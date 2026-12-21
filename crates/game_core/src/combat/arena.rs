@@ -1817,6 +1817,15 @@ impl CombatSandbox {
             if enemy.slow_timer > 0.0 && self.boons.has_boon("dragon_wall_slam") {
                 final_damage *= 1.22;
             }
+            if enemy.slow_timer > 0.0 && self.boons.has_boon("duo_earth_water_mud") {
+                final_damage *= 1.30;
+            }
+            if heavy
+                && enemy.karma_fire_stacks > 0
+                && self.boons.has_boon("duo_earth_fire_magma")
+            {
+                final_damage *= 1.45 * 1.25;
+            }
             enemy.flash_timer = 0.10;
             let (hp_dmg, was_armored, just_broke) = apply_damage(enemy, final_damage, knockback, heavy);
             broke = just_broke;
@@ -1834,7 +1843,7 @@ impl CombatSandbox {
                 enemy_id: enemy.id,
                 pos: enemy.pos,
                 dir: knockback.normalize_or_zero(),
-                damage,
+                damage: final_damage,
                 armored: was_armored,
                 heavy: heavy || broke || hp_dmg > 45.0,
                 element_tag: element,

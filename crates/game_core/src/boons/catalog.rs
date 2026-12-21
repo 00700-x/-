@@ -292,6 +292,41 @@ pub fn default_boon_catalog() -> Vec<BoonDef> {
                 ]),
             ])),
         },
+        BoonDef {
+            id: "duo_earth_water_mud".into(),
+            name: "双重 · 覆水成泥".into(),
+            god: "duo".into(),
+            slot: BoonSlot::Passive,
+            tier: BoonTier::Duo,
+            element: "earth".into(),
+            summary: "后土×龙君：处于减速/湿润状态的敌人承受伤害额外 ×1.30".into(),
+            prereq: Some(BoonPrereq::All(vec![
+                BoonPrereq::Any(vec![
+                    BoonPrereq::HasBoon("earth_special".into()),
+                    BoonPrereq::HasBoon("earth_fortress".into()),
+                ]),
+                BoonPrereq::HasBoon("dragon_attack".into()),
+            ])),
+        },
+        BoonDef {
+            id: "duo_earth_fire_magma".into(),
+            name: "双重 · 地火熔岩".into(),
+            god: "duo".into(),
+            slot: BoonSlot::Passive,
+            tier: BoonTier::Duo,
+            element: "fire".into(),
+            summary: "后土×司灶：特技与镇山大印对业火灼烧目标造成 +45% 伤害且额外 ×1.25".into(),
+            prereq: Some(BoonPrereq::All(vec![
+                BoonPrereq::Any(vec![
+                    BoonPrereq::HasBoon("earth_special".into()),
+                    BoonPrereq::HasBoon("earth_tremor".into()),
+                ]),
+                BoonPrereq::Any(vec![
+                    BoonPrereq::HasBoon("stove_cast".into()),
+                    BoonPrereq::HasBoon("stove_attack".into()),
+                ]),
+            ])),
+        },
         // ===== 传说神敕（Legendary）& 五行圆满 =====
         BoonDef {
             id: "legendary_nine_heavens".into(),
