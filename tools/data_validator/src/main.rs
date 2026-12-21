@@ -117,16 +117,34 @@ fn main() -> Result<()> {
         }
     }
 
+    // 5. 天机卦象星盘（HexTree）校验
+    let hex_nodes = game_core::hex_tree::default_hex_tree_catalog();
+    let hex_ids: HashSet<&str> = hex_nodes.iter().map(|n| n.id.as_str()).collect();
+    if hex_ids.len() != hex_nodes.len() {
+        bail!("存在重复的星位 ID");
+    }
+    for n in &hex_nodes {
+        if n.cost == 0 {
+            bail!("星位 `{}` 消耗必须大于 0", n.id);
+        }
+        for req in &n.requires_any {
+            if !hex_ids.contains(req.as_str()) {
+                bail!("星位 `{}` 引用了不存在的前置星位 `{req}`", n.id);
+            }
+        }
+    }
+
     let route_a = gm.len() + br.len() + wc.len() + sl.len();
     let route_b = pv.len() + sr.len() + ry.len() + sg.len();
     println!(
-        "PASS: 校验通过 — 神敕 {} 个 | 房间 {} 张（Route A {} + Route B {}）| 对话 {} 条 | 命格符箓 {} 张",
+        "PASS: 校验通过 — 神敕 {} 个 | 房间 {} 张（Route A {} + Route B {}）| 对话 {} 条 | 命格符箓 {} 张 | 星位 {} 个",
         boons.len(),
         route_a + route_b,
         route_a,
         route_b,
         dialogues.len(),
-        arcana.len()
+        arcana.len(),
+        hex_nodes.len()
     );
     Ok(())
 }
