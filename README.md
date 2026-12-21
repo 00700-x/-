@@ -16,7 +16,8 @@ crates/
     src/meta.rs       # 命格符盘（容量上限）、人间香火渐进减伤、天劫契
     src/save.rs       # 原子写入版本化 RON 双存档（Schema v2，兼容 v1 迁移）
   game_app/           # Bevy 表现层（宣纸水墨着色器、程序化 WAV 音效、bevy_egui 中文 UI）
-    src/plugins/      # 战斗沙盒、水墨 Shader、程序化音效、调试/构筑/星盘面板
+    src/plugins/      # 战斗沙盒、水墨 Shader、B 线真实美术（route_b_art）、程序化音效、调试/构筑/星盘面板
+    src/capture.rs    # 开发期离屏截图工具（环境变量 TINGBAI_CAPTURE，未设置时零开销）
     src/vfx_rng.rs    # 与核心逻辑隔离的视觉/音效随机源
 assets/data/          # ★ 数据驱动：全部静态内容的唯一数据源
   boons.ron           # 30 道神敕（6 神明 + 双重/传说/五行共鸣）
@@ -24,11 +25,18 @@ assets/data/          # ★ 数据驱动：全部静态内容的唯一数据源
   dialogues.ron       # 29 条忘川茶肆对话
   arcana.ron          # 6 张命格符箓
   hex_tree.ron        # 5 个星位
+assets/textures/      # ★ 真实美术立绘（编译期嵌入，见 docs/ART.md）
+  route_b/            # B 线 4 杂兵 + 4 Boss（透明底 PNG）
+  hero/               # 主角「墨衣行者」（双线共用）
+assets/rooms/route_b/ # B 线 4 张生态区战斗底图（1400×820 JPEG）
+assets/shaders/       # 宣纸暗角 / 纸纹 Shader
 tools/
   data_export/        # 从旧版硬编码构造函数导出 RON 基线（结构升级时可重跑）
   data_validator/     # CI/本地静态数据校验工具（读 RON，校验神敕/房间/对话/符箓/星盘）
+  art_pipeline/       # B 线美术后处理管线（原始大图 → 规范精灵 / 底图）
 docs/
   GDD.md              # 剧情与系统设计文档
+  ART.md              # 美术资源清单、生产管线与运行时接入说明
 ```
 
 ## 数据驱动说明
@@ -49,6 +57,29 @@ cargo build -p game_core --example embedded_smoke
 cd /tmp && /path/to/target/debug/examples/embedded_smoke   # 应输出 OK
 ```
 
+## B 线真实美术（上行 · 登天门）
+
+Route B 四个生态区与全部 8 个专属敌人（4 杂兵 + 4 Boss）及主角已换上真实立绘，不再是占位圆：
+
+- **素材**：`assets/textures/route_b/` 8 张透明底立绘（杂兵 320²、Boss 512²）、`assets/textures/hero/ink_wanderer.png` 主角立绘、
+  `assets/rooms/route_b/` 4 张 1400×820 生态区战斗底图（纸扎荒村 / 雾锁蜀道 / 破败瑶池 / 南天门）。清单、画面说明与生产管线见 [`docs/ART.md`](docs/ART.md)。
+- **编译期嵌入**：`game_app::plugins::route_b_art` 同样用 `include_bytes!` 把图片编进二进制、启动时用 `image` 解码为 `Image` 资产，
+  运行时不依赖工作目录或 APK 内文件路径；启动即校验每张图尺寸与规范画布一致，解码失败直接 fail-fast。
+- **渲染层级**：生态区底图 `z = -20`（在水墨暗角 / 纸纹层之下，接受宣纸叠加）→ 宣纸层 `z = 80` → 角色精灵 `z ≈ 90`（在暗角层之上，保证弹幕下可读）；
+  破甲环、硬直 / 蓄力预警、血条护甲条等 Gizmos 状态提示仍绘制在最上层，血条自动抬到精灵头顶之上。
+- **精灵同步**：对象池按帧同步（不随敌人增删反复生成销毁）；`flip_x` 跟随朝向，受击闪白、硬直压暗、主角受击 / 无敌帧换色。
+  敌人的破甲、减速、业火、镇岳印等状态环与预警提示保持不变；Route B 底图自带灯笼，故不再叠加原灯笼占位圆。
+- **Route A**：敌人暂无立绘，仍走 `combat_sandbox::draw_enemy_placeholder` 的 Gizmos 占位圆；主角立绘双线共用。
+- **素材管线**：`python3 tools/art_pipeline/process_route_b_art.py <原始大图目录>` 可把文生图原图重新处理为规范素材（去留白、底部对齐、等比缩放、底图裁切压缩）。
+
+实机画面可用离屏截图工具验证（`TINGBAI_CAPTURE` 未设置时不挂载任何系统）：
+```bash
+TINGBAI_CAPTURE="biome=south_gate;kind=boss;out=/tmp/south_gate_boss.png;frames=75" cargo run -p game_app
+# biome: ghost_market / blood_river / wrongful_city / senluo_palace /
+#        paper_village / shu_road / ruined_yaochi / south_gate
+# kind : combat（默认）/ elite / shop / npc / boss
+```
+
 ## 核心特性
 
 - **双路线 · 八大生态区（45 张手工房间）**
@@ -61,6 +92,7 @@ cd /tmp && /path/to/target/debug/examples/embedded_smoke   # 应输出 OK
 - **天机卦象星盘（`F3`）**：精英与首领清房奖励星位点，强化「镇山大印」充能、范围、伤害、破甲与回血。
 - **忘川茶肆 Hub & 双存档（v2）**：命格符盘、人间香火、天劫契、优先级对话、`save_meta.ron` / `save_run.ron` 原子保存（支持从 v1 自动迁移）。
 - **宣纸水墨 Shader + 程序化音效 + Noto Serif CJK 中文字体**。
+- **B 线真实美术**：4 杂兵 + 4 Boss + 主角立绘与 4 张生态区战斗底图，全部编译期嵌入二进制（见上文「B 线真实美术」与 `docs/ART.md`）。
 
 ## 操作说明
 
@@ -85,6 +117,9 @@ cd /tmp && /path/to/target/debug/examples/embedded_smoke   # 应输出 OK
 ```bash
 # 运行核心逻辑单元测试（零渲染依赖，0 warning）
 cargo test -p game_core
+
+# 运行表现层单元测试（B 线美术嵌入解码 / 尺寸 / 翻转 / 着色、截图配置解析）
+cargo test -p game_app --lib
 
 # 运行静态数据校验工具（读 assets/data/*.ron）
 cargo run -p data_validator

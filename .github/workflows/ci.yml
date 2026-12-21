@@ -48,3 +48,5 @@ jobs:
             libvulkan-dev mesa-vulkan-drivers lld libfontconfig1-dev
       - name: Check game_app compilation
         run: cargo check -p game_app --features bevy/dynamic_linking
+      - name: Run game_app unit tests (B-line art decode & capture config)
+        run: cargo test -p game_app --lib

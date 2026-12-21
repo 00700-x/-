@@ -2,14 +2,15 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use game_core::action::ActionKind;
 use game_core::combat::arena::{
-    CombatEvent, CombatSandbox, EnemyAiState, EnemyKind, FrameInput, HitElement, ARENA_HALF_H,
-    ARENA_HALF_W,
+    CombatEvent, CombatSandbox, Enemy, EnemyAiState, EnemyKind, FrameInput, HitElement,
+    ARENA_HALF_H, ARENA_HALF_W,
 };
-use game_core::room::layout::DoorReward;
+use game_core::room::layout::{DoorReward, RouteId};
 use game_core::state::RunFlow;
 use rand::Rng;
 
 use crate::plugins::audio::{PendingSfx, SfxKind};
+use crate::plugins::route_b_art::{enemy_sprite_height, sprite_foot_offset, SpriteArt};
 use crate::plugins::touch_controls::TouchControlsState;
 use crate::vfx_rng::VfxRng;
 
@@ -835,6 +836,51 @@ fn door_color(reward: DoorReward) -> Color {
     }
 }
 
+/// 尚无真实美术的敌人（Route A 全部 + 黑白无常 / 河伯 / 钟馗 / 阎罗）的 Gizmos 占位绘制
+fn draw_enemy_placeholder(gizmos: &mut Gizmos, e: &Enemy) {
+    gizmos.ellipse_2d(
+        Vec2::new(e.pos.x, e.pos.y - e.radius * 0.65),
+        Vec2::new(e.radius * 0.95, e.radius * 0.38),
+        INK_LIGHT,
+    );
+
+    let body_color = if e.flash_timer > 0.0 {
+        PAPER_FLASH
+    } else if e.ai_state == EnemyAiState::Stagger {
+        Color::srgb(0.45, 0.42, 0.38)
+    } else {
+        match e.kind {
+            EnemyKind::PaperGrunt => INK_MID,
+            EnemyKind::BronzeYaksha => INK_DEEP,
+            EnemyKind::BlackGuard => Color::srgb(0.06, 0.06, 0.08),
+            EnemyKind::WhiteGuard => PAPER_FLASH,
+            EnemyKind::RiverGod => Color::srgb(0.14, 0.34, 0.38),
+            EnemyKind::ZhongKuiBoss => Color::srgb(0.32, 0.14, 0.12),
+            EnemyKind::YanluoBoss => Color::srgb(0.14, 0.08, 0.16),
+            // 其余种类均已接入真实美术，不会再进入占位绘制
+            _ => INK_MID,
+        }
+    };
+    gizmos.circle_2d(e.pos, e.radius, body_color);
+    gizmos.circle_2d(e.pos, e.radius - 4.0, body_color);
+    if e.kind == EnemyKind::WhiteGuard {
+        gizmos.circle_2d(e.pos, e.radius, INK_DEEP);
+        gizmos.circle_2d(e.pos, e.radius * 0.45, SOUL_CYAN);
+    } else if e.kind == EnemyKind::BlackGuard {
+        gizmos.circle_2d(e.pos, e.radius * 0.45, VERMILION);
+    } else if e.kind == EnemyKind::RiverGod {
+        gizmos.circle_2d(e.pos, e.radius - 8.0, SOUL_CYAN);
+        gizmos.circle_2d(e.pos, e.radius * 0.4, VERMILION);
+    } else if e.kind == EnemyKind::ZhongKuiBoss {
+        gizmos.circle_2d(e.pos, e.radius - 8.0, KARMA_FIRE);
+        gizmos.circle_2d(e.pos, e.radius * 0.42, THUNDER_GOLD);
+    } else if e.kind == EnemyKind::YanluoBoss {
+        gizmos.circle_2d(e.pos, e.radius - 6.0, THUNDER_GOLD);
+        gizmos.circle_2d(e.pos, e.radius - 12.0, VERMILION);
+        gizmos.circle_2d(e.pos, e.radius * 0.35, PAPER_FLASH);
+    }
+}
+
 fn render_sandbox_gizmos(
     mut gizmos: Gizmos,
     sandbox: Res<SandboxRes>,
@@ -856,11 +902,13 @@ fn render_sandbox_gizmos(
         INK_LIGHT,
     );
 
-    // 2. 红白纸灯笼环境点缀
-    for (i, lpos) in sandbox.0.current_room.lanterns.iter().enumerate() {
-        let col = if i % 2 == 0 { VERMILION } else { PAPER_FLASH };
-        gizmos.circle_2d(*lpos, 16.0, col.with_alpha(0.18));
-        gizmos.circle_2d(*lpos, 7.0, col.with_alpha(0.75));
+    // 2. 红白纸灯笼环境点缀（Route B 已有手绘底图灯笼，不再叠加占位圆）
+    if sandbox.0.director.biome.route() == RouteId::Underworld {
+        for (i, lpos) in sandbox.0.current_room.lanterns.iter().enumerate() {
+            let col = if i % 2 == 0 { VERMILION } else { PAPER_FLASH };
+            gizmos.circle_2d(*lpos, 16.0, col.with_alpha(0.18));
+            gizmos.circle_2d(*lpos, 7.0, col.with_alpha(0.75));
+        }
     }
 
     // 3. 手工石柱/摊位障碍物
@@ -923,57 +971,9 @@ fn render_sandbox_gizmos(
 
     // 8. 敌人与黑白无常 Boss
     for e in &sandbox.0.enemies {
-        gizmos.ellipse_2d(
-            Vec2::new(e.pos.x, e.pos.y - e.radius * 0.65),
-            Vec2::new(e.radius * 0.95, e.radius * 0.38),
-            INK_LIGHT,
-        );
-
-        let body_color = if e.flash_timer > 0.0 {
-            PAPER_FLASH
-        } else if e.ai_state == EnemyAiState::Stagger {
-            Color::srgb(0.45, 0.42, 0.38)
-        } else {
-            match e.kind {
-                EnemyKind::PaperGrunt => INK_MID,
-                EnemyKind::BronzeYaksha => INK_DEEP,
-                EnemyKind::PaperEffigy => PAPER_FLASH,
-                EnemyKind::MistCraneMinion => Color::srgb(0.72, 0.80, 0.82),
-                EnemyKind::FallenSoldier => Color::srgb(0.42, 0.30, 0.16),
-                EnemyKind::HeavenGuard => Color::srgb(0.86, 0.72, 0.36),
-                EnemyKind::BlackGuard => Color::srgb(0.06, 0.06, 0.08),
-                EnemyKind::WhiteGuard => PAPER_FLASH,
-                EnemyKind::RiverGod => Color::srgb(0.14, 0.34, 0.38),
-                EnemyKind::ZhongKuiBoss => Color::srgb(0.32, 0.14, 0.12),
-                EnemyKind::YanluoBoss => Color::srgb(0.14, 0.08, 0.16),
-                EnemyKind::PaperBrideBoss => Color::srgb(0.76, 0.22, 0.24),
-                EnemyKind::MistCraneBoss => Color::srgb(0.82, 0.86, 0.88),
-                EnemyKind::FallenImmortalBoss => Color::srgb(0.78, 0.62, 0.26),
-                EnemyKind::HeavenMarshalBoss => Color::srgb(0.88, 0.54, 0.18),
-            }
-        };
-        gizmos.circle_2d(e.pos, e.radius, body_color);
-        gizmos.circle_2d(e.pos, e.radius - 4.0, body_color);
-        if e.kind == EnemyKind::WhiteGuard || e.kind == EnemyKind::MistCraneMinion {
-            gizmos.circle_2d(e.pos, e.radius, INK_DEEP);
-            gizmos.circle_2d(e.pos, e.radius * 0.45, SOUL_CYAN);
-        } else if e.kind == EnemyKind::FallenSoldier || e.kind == EnemyKind::HeavenGuard {
-            gizmos.circle_2d(e.pos, e.radius * 0.55, THUNDER_GOLD.with_alpha(0.8));
-        } else if e.kind == EnemyKind::BlackGuard {
-            gizmos.circle_2d(e.pos, e.radius * 0.45, VERMILION);
-        } else if e.kind == EnemyKind::RiverGod {
-            gizmos.circle_2d(e.pos, e.radius - 8.0, SOUL_CYAN);
-            gizmos.circle_2d(e.pos, e.radius * 0.4, VERMILION);
-        } else if e.kind == EnemyKind::ZhongKuiBoss {
-            gizmos.circle_2d(e.pos, e.radius - 8.0, KARMA_FIRE);
-            gizmos.circle_2d(e.pos, e.radius * 0.42, THUNDER_GOLD);
-        } else if e.kind == EnemyKind::YanluoBoss {
-            gizmos.circle_2d(e.pos, e.radius - 6.0, THUNDER_GOLD);
-            gizmos.circle_2d(e.pos, e.radius - 12.0, VERMILION);
-            gizmos.circle_2d(e.pos, e.radius * 0.35, PAPER_FLASH);
-        } else if e.kind.is_boss() {
-            gizmos.circle_2d(e.pos, e.radius - 7.0, PAPER_FLASH);
-            gizmos.circle_2d(e.pos, e.radius * 0.4, VERMILION);
+        // 已接入真实美术的 B 线敌人由精灵绘制本体（route_b_art），占位圆与投影只留给尚无美术的敌人
+        if SpriteArt::from_enemy_kind(e.kind).is_none() {
+            draw_enemy_placeholder(&mut gizmos, e);
         }
 
         if let Some(armor) = &e.armor {
@@ -1023,7 +1023,11 @@ fn render_sandbox_gizmos(
         }
 
         let bar_w = if e.kind.is_boss() { 64.0 } else { 38.0 };
-        let hp_y = e.pos.y + e.radius + 13.0;
+        // 有立绘的敌人血条浮在精灵头顶之上，避免压住角色；占位圆敌人保持原位置
+        let hp_y = match enemy_sprite_height(e.kind, e.radius) {
+            Some(height) => e.pos.y - sprite_foot_offset(e.radius) + height + 6.0,
+            None => e.pos.y + e.radius + 13.0,
+        };
         let hp_ratio = (e.hp / e.max_hp).clamp(0.0, 1.0);
         gizmos.line_2d(
             Vec2::new(e.pos.x - bar_w * 0.5, hp_y),
@@ -1048,26 +1052,12 @@ fn render_sandbox_gizmos(
         }
     }
 
-    // 9. 主角
+    // 9. 主角：本体由「墨衣行者」精灵绘制（见 route_b_art），这里只保留朝向笔锋与蓄力环
     let p = &sandbox.0.player;
-    gizmos.ellipse_2d(
-        Vec2::new(p.pos.x, p.pos.y - p.radius * 0.65),
-        Vec2::new(p.radius * 0.95, p.radius * 0.38),
-        INK_LIGHT,
-    );
-    let player_color = if p.flash_timer > 0.0 {
-        VERMILION
-    } else if p.is_invulnerable() {
-        PAPER_FLASH
-    } else {
-        INK_DEEP
-    };
-    gizmos.circle_2d(p.pos, p.radius, player_color);
-    gizmos.circle_2d(p.pos, p.radius - 4.0, player_color);
     gizmos.line_2d(
-        p.pos + p.facing * 8.0,
-        p.pos + p.facing * (p.radius + 15.0),
-        VERMILION,
+        p.pos + p.facing * (p.radius * 2.35),
+        p.pos + p.facing * (p.radius * 3.05),
+        VERMILION.with_alpha(0.7),
     );
     if p.charge_time > 0.08 {
         let ratio = (p.charge_time / CombatSandbox::CHARGE_THRESHOLD).clamp(0.0, 1.0);

@@ -1,8 +1,10 @@
+mod capture;
 mod plugins;
 mod save_store;
 mod vfx_rng;
 
 use bevy::prelude::*;
+use capture::CapturePlugin;
 use game_core::facts::WorldFacts;
 use game_core::rng::SeededRngSet;
 use game_core::state::{GameStateStack, RunFlow};
@@ -10,6 +12,7 @@ use plugins::audio::ProceduralAudioPlugin;
 use plugins::combat_sandbox::CombatSandboxPlugin;
 use plugins::debug_panel::DebugPanelPlugin;
 use plugins::ink_shader::InkShaderPlugin;
+use plugins::route_b_art::RouteBArtPlugin;
 use plugins::touch_controls::TouchControlsPlugin;
 use save_store::SavePlugin;
 use vfx_rng::VfxRng;
@@ -55,9 +58,11 @@ pub fn main() {
             CombatSandboxPlugin,
             DebugPanelPlugin,
             InkShaderPlugin,
+            RouteBArtPlugin,
             ProceduralAudioPlugin,
             TouchControlsPlugin,
             SavePlugin,
+            CapturePlugin,
         ))
         .add_systems(Startup, setup)
         .run();

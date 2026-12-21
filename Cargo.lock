@@ -2343,6 +2343,7 @@ dependencies = [
  "bevy_egui",
  "directories",
  "game_core",
+ "image",
  "rand",
  "rand_chacha",
  "tracing",
@@ -2758,6 +2759,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
