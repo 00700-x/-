@@ -917,14 +917,27 @@ impl CombatSandbox {
         }
     }
 
+    fn record_boon_facts(&mut self, boon: &BoonDef) {
+        if boon.id == "duo_thunder_fire_hall" {
+            self.facts.set_flag("has_duo_thunder_fire");
+        }
+        if boon.id == "duo_earth_fire_magma" {
+            self.facts.set_flag("has_duo_earth_fire");
+        }
+        if boon.id == "duo_earth_water_mud" {
+            self.facts.set_flag("has_duo_earth_water");
+        }
+        if boon.god == "earth" {
+            self.facts.set_flag("has_earth_boon");
+        }
+    }
+
     pub fn pick_draft(&mut self, index: usize) -> bool {
         if index >= self.draft_options.len() {
             return false;
         }
         let chosen = self.draft_options.remove(index);
-        if chosen.boon.id == "duo_thunder_fire_hall" {
-            self.facts.set_flag("has_duo_thunder_fire");
-        }
+        self.record_boon_facts(&chosen.boon);
         self.boons.equip(&chosen.boon, chosen.rarity);
         self.draft_options.clear();
         self.draft_pending = false;
@@ -944,9 +957,7 @@ impl CombatSandbox {
 
     pub fn grant_boon_by_id(&mut self, id: &str, rarity: BoonRarity) -> bool {
         if let Some(def) = self.catalog.iter().find(|b| b.id == id).cloned() {
-            if def.id == "duo_thunder_fire_hall" {
-                self.facts.set_flag("has_duo_thunder_fire");
-            }
+            self.record_boon_facts(&def);
             self.boons.equip(&def, rarity);
             true
         } else {
@@ -1136,7 +1147,10 @@ impl CombatSandbox {
                     BiomeId::PaperVillage => self.facts.set_flag("cleared_heaven_1"),
                     BiomeId::ShuRoad => self.facts.set_flag("cleared_heaven_2"),
                     BiomeId::RuinedYaochi => self.facts.set_flag("cleared_heaven_3"),
-                    BiomeId::SouthGate => self.facts.set_flag("cleared_heaven_4"),
+                    BiomeId::SouthGate => {
+                        self.facts.set_flag("cleared_heaven_4");
+                        self.facts.set_flag("cleared_route_b");
+                    }
                 }
                 if self.director.biome.next().is_some() {
                     self.hex_tree.star_points += 1;
