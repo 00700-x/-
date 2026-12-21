@@ -10,6 +10,7 @@ use game_core::state::RunFlow;
 use rand::Rng;
 
 use crate::plugins::audio::{PendingSfx, SfxKind};
+use crate::plugins::touch_controls::TouchControlsState;
 use crate::vfx_rng::VfxRng;
 
 // 《幽冥停摆》鬼市灯街配色
@@ -34,12 +35,12 @@ impl Default for SandboxRes {
 }
 
 #[derive(Resource, Default)]
-struct PendingInputs {
-    attack_pressed: bool,
-    special_pressed: bool,
-    cast_pressed: bool,
-    dash_pressed: bool,
-    hex_pressed: bool,
+pub struct PendingInputs {
+    pub attack_pressed: bool,
+    pub special_pressed: bool,
+    pub cast_pressed: bool,
+    pub dash_pressed: bool,
+    pub hex_pressed: bool,
 }
 
 #[derive(Resource)]
@@ -241,7 +242,7 @@ fn setup_hud(mut commands: Commands) {
         BackgroundColor(Color::srgba(0.96, 0.94, 0.89, 0.72)),
         BorderColor(Color::srgba(0.18, 0.17, 0.16, 0.35)),
         Text::new(
-            "WASD Move | LMB/J Brush | RMB/K Blades | Q/E Qimen | Space Dash/Sprint | F Seal | 1/2/3 Doors | Tab Build | F1 Debug | F3 HexTree | R Reset | H Hitbox",
+            "WASD Move | LMB/J Brush | RMB/K Blades | Q/E Qimen | Space Dash/Sprint | F Seal | 1/2/3 Doors | Tab Build | F1 Debug | F3 HexTree | F4 Touch | R Reset | H Hitbox",
         ),
         TextFont {
             font_size: 12.0,
@@ -305,6 +306,7 @@ fn step_sandbox(
     mut view: ResMut<ViewState>,
     mut vfx_rng: ResMut<VfxRng>,
     mut sfx: ResMut<PendingSfx>,
+    touch: Res<TouchControlsState>,
 ) {
     if matches!(sandbox.0.state_stack.flow, RunFlow::Hub | RunFlow::Settlement)
         || sandbox.0.state_stack.is_combat_paused()
@@ -325,9 +327,31 @@ fn step_sandbox(
     if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
         move_dir.x += 1.0;
     }
+    if touch.enabled && touch.move_vec.length_squared() > 0.001 {
+        move_dir = touch.move_vec;
+    }
 
     let mut aim_dir = Vec2::ZERO;
-    if let (Ok(window), Ok((camera, cam_tx))) = (windows.get_single(), camera_q.get_single()) {
+    if touch.enabled {
+        // 移动端触控自动索敌最近敌人，未刷怪时跟随移动方向
+        if let Some(target) = sandbox
+            .0
+            .enemies
+            .iter()
+            .min_by(|a, b| {
+                a.pos
+                    .distance_squared(sandbox.0.player.pos)
+                    .total_cmp(&b.pos.distance_squared(sandbox.0.player.pos))
+            })
+        {
+            let d = target.pos - sandbox.0.player.pos;
+            if d.length_squared() > 1.0 {
+                aim_dir = d.normalize();
+            }
+        } else if move_dir.length_squared() > 0.01 {
+            aim_dir = move_dir.normalize();
+        }
+    } else if let (Ok(window), Ok((camera, cam_tx))) = (windows.get_single(), camera_q.get_single()) {
         if let Some(cursor) = window.cursor_position() {
             if let Ok(world_pos) = camera.viewport_to_world_2d(cam_tx, cursor) {
                 let d = world_pos - sandbox.0.player.pos;
@@ -342,14 +366,19 @@ fn step_sandbox(
         move_dir,
         aim_dir,
         attack_pressed: pending.attack_pressed,
-        attack_held: keys.pressed(KeyCode::KeyJ) || mouse.pressed(MouseButton::Left),
+        attack_held: keys.pressed(KeyCode::KeyJ)
+            || mouse.pressed(MouseButton::Left)
+            || touch.attack_held,
         special_pressed: pending.special_pressed,
-        special_held: keys.pressed(KeyCode::KeyK) || mouse.pressed(MouseButton::Right),
+        special_held: keys.pressed(KeyCode::KeyK)
+            || mouse.pressed(MouseButton::Right)
+            || touch.special_held,
         cast_pressed: pending.cast_pressed,
         dash_pressed: pending.dash_pressed,
         dash_held: keys.pressed(KeyCode::Space)
             || keys.pressed(KeyCode::ShiftLeft)
-            || keys.pressed(KeyCode::ShiftRight),
+            || keys.pressed(KeyCode::ShiftRight)
+            || touch.dash_held,
         hex_pressed: pending.hex_pressed,
     };
 

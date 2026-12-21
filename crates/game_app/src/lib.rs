@@ -10,6 +10,7 @@ use plugins::audio::ProceduralAudioPlugin;
 use plugins::combat_sandbox::CombatSandboxPlugin;
 use plugins::debug_panel::DebugPanelPlugin;
 use plugins::ink_shader::InkShaderPlugin;
+use plugins::touch_controls::TouchControlsPlugin;
 use save_store::SavePlugin;
 use vfx_rng::VfxRng;
 
@@ -55,6 +56,7 @@ pub fn main() {
             DebugPanelPlugin,
             InkShaderPlugin,
             ProceduralAudioPlugin,
+            TouchControlsPlugin,
             SavePlugin,
         ))
         .add_systems(Startup, setup)
