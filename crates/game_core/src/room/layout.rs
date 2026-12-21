@@ -118,6 +118,11 @@ impl RoomKind {
 pub enum DoorReward {
     BoonThunder,
     BoonStove,
+    /// Route B 专属神敕门（上行线构筑深度）
+    BoonDragon,
+    BoonWood,
+    BoonEarth,
+    BoonMoon,
     IncenseCoin,
     HealTea,
     Shop,
@@ -131,6 +136,10 @@ impl DoorReward {
         match self {
             DoorReward::BoonThunder => "雷部神敕",
             DoorReward::BoonStove => "司灶神敕",
+            DoorReward::BoonDragon => "四海龙君神敕",
+            DoorReward::BoonWood => "山鬼句芒神敕",
+            DoorReward::BoonEarth => "后土娘娘神敕",
+            DoorReward::BoonMoon => "太阴星君神敕",
             DoorReward::IncenseCoin => "香火钱袋",
             DoorReward::HealTea => "还魂热茶",
             DoorReward::Shop => "货郎摊位",

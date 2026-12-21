@@ -49,6 +49,15 @@ pub enum EnemyKind {
     PaperGrunt,
     /// 铜甲夜叉：重甲冲锋怪，破甲前霸体，破甲触发大硬直
     BronzeYaksha,
+    // ===== Route B 上行·登天门 特色杂兵 =====
+    /// 纸扎傀儡（纸扎荒村）：高速低血，贴脸快攻
+    PaperEffigy,
+    /// 雾鹤雏（雾锁蜀道）：远程吐雾弹
+    MistCraneMinion,
+    /// 堕仙兵（破败瑶池）：重甲慢速高伤
+    FallenSoldier,
+    /// 天兵（南天门）：高速高血高伤，终局精英兵
+    HeavenGuard,
     /// 黑无常 · 范无救（Boss）：重枷近身砸地冲锋
     BlackGuard,
     /// 白无常 · 谢必安（Boss）：长舌远程魂符牵制
@@ -74,6 +83,10 @@ impl EnemyKind {
         match self {
             EnemyKind::PaperGrunt => "纸扎游卒",
             EnemyKind::BronzeYaksha => "铜甲夜叉",
+            EnemyKind::PaperEffigy => "纸扎傀儡",
+            EnemyKind::MistCraneMinion => "雾鹤雏",
+            EnemyKind::FallenSoldier => "堕仙兵",
+            EnemyKind::HeavenGuard => "天兵",
             EnemyKind::BlackGuard => "黑无常·范无救",
             EnemyKind::WhiteGuard => "白无常·谢必安",
             EnemyKind::RiverGod => "河伯化身",
@@ -98,6 +111,22 @@ impl EnemyKind {
                 | EnemyKind::MistCraneBoss
                 | EnemyKind::FallenImmortalBoss
                 | EnemyKind::HeavenMarshalBoss
+        )
+    }
+
+    /// 是否为远程攻击型敌人（走弹幕逻辑而非贴身碰撞）
+    pub fn is_ranged(self) -> bool {
+        matches!(self, EnemyKind::WhiteGuard | EnemyKind::MistCraneMinion)
+    }
+
+    /// 上行·登天门（Route B）专属杂兵
+    pub fn is_route_b_minion(self) -> bool {
+        matches!(
+            self,
+            EnemyKind::PaperEffigy
+                | EnemyKind::MistCraneMinion
+                | EnemyKind::FallenSoldier
+                | EnemyKind::HeavenGuard
         )
     }
 }
@@ -165,6 +194,8 @@ pub struct CastZone {
     pub duo_bolt_timer: f32,
     pub is_fire: bool,
     pub is_thunder: bool,
+    /// 木系「荆棘缠魂」阵：持续吸炁并强化束缚
+    pub is_wood: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -275,7 +306,7 @@ pub enum CombatEvent {
     ArmorBreak { enemy_id: u32, pos: Vec2 },
     EnemyKilled { enemy_id: u32, kind: EnemyKind, pos: Vec2 },
     PlayerHit { pos: Vec2, damage: f32 },
-    CastPlaced { pos: Vec2, radius: f32, is_fire: bool, is_thunder: bool },
+    CastPlaced { pos: Vec2, radius: f32, is_fire: bool, is_thunder: bool, is_wood: bool },
     HexCast { pos: Vec2, radius: f32 },
     BossAssist { pos: Vec2, label: &'static str },
     RoomCleared { room_name: String, reward: DoorReward },
@@ -639,6 +670,22 @@ impl CombatSandbox {
         self.setup_current_room();
     }
 
+    /// 根据当前生态区选择（轻兵, 重兵）杂兵池。
+    /// Route A 沿用纸扎游卒/铜甲夜叉；Route B 各生态区用专属兵种，体现上行难度反差。
+    fn minion_pool_for_biome(&self) -> (EnemyKind, EnemyKind) {
+        match self.director.biome {
+            BiomeId::GhostMarket => (EnemyKind::PaperGrunt, EnemyKind::BronzeYaksha),
+            BiomeId::BloodRiver => (EnemyKind::PaperGrunt, EnemyKind::BronzeYaksha),
+            BiomeId::WrongfulCity => (EnemyKind::PaperGrunt, EnemyKind::BronzeYaksha),
+            BiomeId::SenluoPalace => (EnemyKind::PaperGrunt, EnemyKind::BronzeYaksha),
+            // 每区主打兵种不同，重兵按主题递进：纸傀儡→雾鹤雏→堕仙兵→天兵
+            BiomeId::PaperVillage => (EnemyKind::PaperEffigy, EnemyKind::PaperEffigy),
+            BiomeId::ShuRoad => (EnemyKind::MistCraneMinion, EnemyKind::PaperEffigy),
+            BiomeId::RuinedYaochi => (EnemyKind::PaperEffigy, EnemyKind::FallenSoldier),
+            BiomeId::SouthGate => (EnemyKind::HeavenGuard, EnemyKind::FallenSoldier),
+        }
+    }
+
     fn setup_current_room(&mut self) -> Vec<CombatEvent> {
         self.enemies.clear();
         self.projectiles.clear();
@@ -666,23 +713,23 @@ impl CombatSandbox {
         match self.current_room.kind {
             RoomKind::Combat => {
                 let count = (3 + (depth / 2)).min(self.current_room.enemy_spawns.len() as u32);
+                // 按路线选杂兵池：Route B 用各自生态区的特色兵种
+                let (light, heavy) = self.minion_pool_for_biome();
                 for i in 0..count as usize {
                     let pos = self.current_room.enemy_spawns[i];
-                    let is_yaksha = i == count as usize - 1 || (depth >= 4 && i % 2 == 1);
-                    if is_yaksha {
-                        self.spawn_enemy(EnemyKind::BronzeYaksha, pos, 1.0 + depth as f32 * 0.08);
-                    } else {
-                        self.spawn_enemy(EnemyKind::PaperGrunt, pos, 1.0 + depth as f32 * 0.08);
-                    }
+                    let is_heavy = i == count as usize - 1 || (depth >= 4 && i % 2 == 1);
+                    let kind = if is_heavy { heavy } else { light };
+                    self.spawn_enemy(kind, pos, 1.0 + depth as f32 * 0.08);
                 }
             }
             RoomKind::Elite => {
                 let spawns = self.current_room.enemy_spawns.clone();
+                let (light, heavy) = self.minion_pool_for_biome();
                 for (i, pos) in spawns.into_iter().enumerate() {
                     if i == 0 {
-                        self.spawn_enemy(EnemyKind::BronzeYaksha, pos, 1.55);
+                        self.spawn_enemy(heavy, pos, 1.55);
                     } else {
-                        self.spawn_enemy(EnemyKind::PaperGrunt, pos, 1.25);
+                        self.spawn_enemy(light, pos, 1.25);
                     }
                 }
             }
@@ -769,6 +816,11 @@ impl CombatSandbox {
         let (radius, hp, armor) = match kind {
             EnemyKind::PaperGrunt => (17.0, 52.0 * scale * oath, None),
             EnemyKind::BronzeYaksha => (23.0, 92.0 * scale * oath, Some(Armor::new(62.0 * scale * oath))),
+            // Route B 特色杂兵：整体比 A 线更硬，体现上行高难度
+            EnemyKind::PaperEffigy => (16.0, 62.0 * scale * oath, None),
+            EnemyKind::MistCraneMinion => (19.0, 74.0 * scale * oath, None),
+            EnemyKind::FallenSoldier => (24.0, 118.0 * scale * oath, Some(Armor::new(78.0 * scale * oath))),
+            EnemyKind::HeavenGuard => (25.0, 140.0 * scale * oath, Some(Armor::new(96.0 * scale * oath))),
             EnemyKind::BlackGuard => (28.0, 290.0 * oath, Some(Armor::new(140.0 * oath))),
             EnemyKind::WhiteGuard => (24.0, 250.0 * oath, Some(Armor::new(105.0 * oath))),
             EnemyKind::RiverGod => (34.0, 420.0 * oath, Some(Armor::new(190.0 * oath))),
@@ -1192,6 +1244,10 @@ impl CombatSandbox {
                 match reward {
                     DoorReward::BoonThunder => self.open_boon_draft(Some("thunder")),
                     DoorReward::BoonStove => self.open_boon_draft(Some("stove")),
+                    DoorReward::BoonDragon => self.open_boon_draft(Some("dragon")),
+                    DoorReward::BoonWood => self.open_boon_draft(Some("wood")),
+                    DoorReward::BoonEarth => self.open_boon_draft(Some("earth")),
+                    DoorReward::BoonMoon => self.open_boon_draft(Some("moon")),
                     DoorReward::IncenseCoin => self.coins += 50,
                     DoorReward::HealTea => {
                         self.player.hp = (self.player.hp + 40.0).min(self.player.max_hp);
@@ -1524,6 +1580,7 @@ impl CombatSandbox {
                 let pos = self.player.pos + aim_dir * 42.0;
                 let is_fire = self.boons.has_boon("stove_cast");
                 let is_thunder = self.boons.has_boon("thunder_cast");
+                let is_wood = self.boons.has_boon("wood_cast");
                 let radius = 98.0;
                 self.cast_zones.push(CastZone {
                     pos,
@@ -1533,12 +1590,14 @@ impl CombatSandbox {
                     duo_bolt_timer: 0.5,
                     is_fire,
                     is_thunder,
+                    is_wood,
                 });
                 events.push(CombatEvent::CastPlaced {
                     pos,
                     radius,
                     is_fire,
                     is_thunder,
+                    is_wood,
                 });
                 (ActionKind::Cast, aim_dir)
             }
@@ -1984,7 +2043,8 @@ impl CombatSandbox {
 
             for e in &mut self.enemies {
                 if e.pos.distance(zone.pos) <= zone.radius + e.radius {
-                    e.slow_timer = 0.25;
+                    // 木阵「荆棘缠魂」：束缚更久（0.55s vs 普通 0.25s）
+                    e.slow_timer = if zone.is_wood { 0.55 } else { 0.25 };
                     let armored = e.armor.as_ref().is_some_and(|a| a.is_active());
                     if do_tick {
                         zone_ticks.push((e.id, e.pos, armored, zone.is_fire, zone.is_thunder));
@@ -1992,6 +2052,32 @@ impl CombatSandbox {
                     if do_bolt {
                         duo_bolts.push((e.id, e.pos, armored));
                     }
+                }
+            }
+        }
+
+        // 「荆棘缠魂」寄生吸炁：木阵内每有 1 名敌人，按稀有度持续回复真炁（封顶避免多阵叠加）
+        if self.boons.has_boon("wood_cast") {
+            let wood_zone_count = self
+                .cast_zones
+                .iter()
+                .filter(|z| z.is_wood)
+                .count();
+            if wood_zone_count > 0 {
+                let trapped = self
+                    .enemies
+                    .iter()
+                    .filter(|e| {
+                        self.cast_zones.iter().any(|z| {
+                            z.is_wood && e.pos.distance(z.pos) <= z.radius + e.radius
+                        })
+                    })
+                    .count()
+                    .min(8) as f32;
+                if trapped > 0.0 {
+                    let rarity = self.boons.rarity_of("wood_cast").unwrap_or(BoonRarity::Common);
+                    let per_enemy = 2.4 * rarity.multiplier();
+                    self.restore_magick(per_enemy * trapped * FIXED_DT);
                 }
             }
         }
@@ -2108,6 +2194,11 @@ impl CombatSandbox {
                     let (speed, trigger_dist, windup) = match enemy.kind {
                         EnemyKind::PaperGrunt => (135.0, 62.0, 0.42),
                         EnemyKind::BronzeYaksha => (110.0, 210.0, 0.65),
+                        // Route B 特色杂兵：纸傀快速贴脸、雾鹤雏远程游走、堕仙兵重甲慢速、天兵均衡强攻
+                        EnemyKind::PaperEffigy => (168.0, 70.0, 0.34),
+                        EnemyKind::MistCraneMinion => (92.0, 340.0, 0.52),
+                        EnemyKind::FallenSoldier => (86.0, 200.0, 0.62),
+                        EnemyKind::HeavenGuard => (148.0, 220.0, 0.48),
                         EnemyKind::BlackGuard => (128.0, 240.0, 0.55),
                         EnemyKind::WhiteGuard => (95.0, 390.0, 0.58),
                         EnemyKind::RiverGod => (108.0, 360.0, 0.62),
@@ -2132,7 +2223,7 @@ impl CombatSandbox {
                 }
                 EnemyAiState::Windup => {
                     enemy.state_timer -= FIXED_DT;
-                    if enemy.kind != EnemyKind::PaperGrunt {
+                    if !matches!(enemy.kind, EnemyKind::PaperGrunt | EnemyKind::PaperEffigy) {
                         enemy.facing = dir_to_player;
                     }
                     if enemy.state_timer <= 0.0 {
@@ -2140,6 +2231,10 @@ impl CombatSandbox {
                         enemy.state_timer = match enemy.kind {
                             EnemyKind::PaperGrunt => 0.22,
                             EnemyKind::BronzeYaksha => 0.34,
+                            EnemyKind::PaperEffigy => 0.20,
+                            EnemyKind::MistCraneMinion => 0.30,
+                            EnemyKind::FallenSoldier => 0.42,
+                            EnemyKind::HeavenGuard => 0.32,
                             EnemyKind::BlackGuard => 0.36,
                             EnemyKind::WhiteGuard => 0.22,
                             EnemyKind::RiverGod => 0.42,
@@ -2219,17 +2314,30 @@ impl CombatSandbox {
                             }
                         }
                     }
-                    if enemy.kind == EnemyKind::WhiteGuard {
+                    if enemy.kind.is_ranged() {
                         if !enemy.ranged_shot_done {
                             enemy.ranged_shot_done = true;
-                            for angle in [-0.18_f32, 0.0, 0.18] {
-                                let d = Vec2::from_angle(enemy.facing.to_angle() + angle);
+                            if enemy.kind == EnemyKind::WhiteGuard {
+                                // 白无常：三连魂符
+                                for angle in [-0.18_f32, 0.0, 0.18] {
+                                    let d = Vec2::from_angle(enemy.facing.to_angle() + angle);
+                                    new_projectiles.push(Projectile {
+                                        pos: enemy.pos + d * 24.0,
+                                        vel: d * 300.0,
+                                        radius: 9.0,
+                                        damage: 12.0,
+                                        life: 2.2,
+                                    });
+                                }
+                            } else {
+                                // 雾鹤雏：单发雾弹，稍慢但射程远
+                                let d = enemy.facing;
                                 new_projectiles.push(Projectile {
-                                    pos: enemy.pos + d * 24.0,
-                                    vel: d * 300.0,
-                                    radius: 9.0,
-                                    damage: 12.0,
-                                    life: 2.2,
+                                    pos: enemy.pos + d * 22.0,
+                                    vel: d * 250.0,
+                                    radius: 11.0,
+                                    damage: 9.0,
+                                    life: 2.8,
                                 });
                             }
                         }
@@ -2237,6 +2345,10 @@ impl CombatSandbox {
                         let attack_speed = match enemy.kind {
                             EnemyKind::PaperGrunt => 210.0,
                             EnemyKind::BronzeYaksha => 440.0,
+                            EnemyKind::PaperEffigy => 300.0,
+                            EnemyKind::MistCraneMinion => 0.0,
+                            EnemyKind::FallenSoldier => 360.0,
+                            EnemyKind::HeavenGuard => 480.0,
                             EnemyKind::BlackGuard => 500.0,
                             EnemyKind::WhiteGuard => 0.0,
                             EnemyKind::RiverGod => 380.0,
@@ -2256,6 +2368,10 @@ impl CombatSandbox {
                                 let base_dmg = match enemy.kind {
                                     EnemyKind::PaperGrunt => 10.0,
                                     EnemyKind::BronzeYaksha => 18.0,
+                                    EnemyKind::PaperEffigy => 11.0,
+                                    EnemyKind::MistCraneMinion => 0.0,
+                                    EnemyKind::FallenSoldier => 22.0,
+                                    EnemyKind::HeavenGuard => 26.0,
                                     EnemyKind::BlackGuard => 22.0,
                                     EnemyKind::WhiteGuard => 0.0,
                                     EnemyKind::RiverGod => 24.0,
@@ -2281,6 +2397,10 @@ impl CombatSandbox {
                         enemy.state_timer = match enemy.kind {
                             EnemyKind::PaperGrunt => 0.45,
                             EnemyKind::BronzeYaksha => 0.65,
+                            EnemyKind::PaperEffigy => 0.34,
+                            EnemyKind::MistCraneMinion => 0.70,
+                            EnemyKind::FallenSoldier => 0.80,
+                            EnemyKind::HeavenGuard => 0.52,
                             EnemyKind::BlackGuard => 0.58,
                             EnemyKind::WhiteGuard => 0.85,
                             EnemyKind::RiverGod => 0.72,
@@ -2649,5 +2769,87 @@ mod tests {
         assert!(s.enemies[0].phase2);
         assert!(evs.iter().any(|e| matches!(e, CombatEvent::BossAssist { label, .. } if *label == "二阶段 · 狂澜")));
         assert_eq!(s.projectiles.len(), 12);
+    }
+
+    #[test]
+    fn wood_cast_drains_magick_from_trapped_enemies_and_binds_them() {
+        let mut s = CombatSandbox::new(77);
+        s.start_new_run();
+        s.enemies.truncate(1);
+        s.enemies[0].pos = s.player.pos + Vec2::new(42.0, 0.0);
+        s.player.magick = 50.0;
+        s.grant_boon_by_id("wood_cast", BoonRarity::Common);
+
+        let evs = s.tick(FrameInput {
+            cast_pressed: true,
+            aim_dir: Vec2::X,
+            ..Default::default()
+        });
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            CombatEvent::CastPlaced { is_wood: true, .. }
+        )));
+        assert!(s.cast_zones.iter().any(|z| z.is_wood));
+
+        let magick_before = s.player.magick;
+        let mut saw_strong_bind = false;
+        for _ in 0..30 {
+            let _ = s.tick(FrameInput {
+                aim_dir: Vec2::X,
+                ..Default::default()
+            });
+            if s.enemies.iter().any(|e| e.slow_timer > 0.4) {
+                saw_strong_bind = true;
+            }
+        }
+        assert!(saw_strong_bind, "木阵内敌人应受到更强束缚（slow_timer > 0.4）");
+        assert!(
+            s.player.magick > magick_before,
+            "木阵应持续从被困敌人吸取真炁（{magick_before} -> {}）",
+            s.player.magick
+        );
+    }
+
+    #[test]
+    fn route_b_biomes_spawn_their_own_signature_minions() {
+        let expectations = [
+            (BiomeId::PaperVillage, EnemyKind::PaperEffigy),
+            (BiomeId::ShuRoad, EnemyKind::MistCraneMinion),
+            (BiomeId::RuinedYaochi, EnemyKind::PaperEffigy),
+            (BiomeId::SouthGate, EnemyKind::HeavenGuard),
+        ];
+        for (biome, expected_light) in expectations {
+            let mut s = CombatSandbox::new(2026);
+            let _ = s.jump_to_biome(biome, RoomKind::Combat);
+            assert!(
+                s.enemies.iter().any(|e| e.kind == expected_light),
+                "{biome:?} 应生成特色杂兵 {expected_light:?}，实际为 {:?}",
+                s.enemies.iter().map(|e| e.kind).collect::<Vec<_>>()
+            );
+            assert!(
+                s.enemies.iter().all(|e| e.kind.is_route_b_minion()),
+                "{biome:?} 不应混入 Route A 杂兵"
+            );
+        }
+    }
+
+    #[test]
+    fn route_a_biomes_still_spawn_legacy_minions() {
+        for biome in [
+            BiomeId::GhostMarket,
+            BiomeId::BloodRiver,
+            BiomeId::WrongfulCity,
+            BiomeId::SenluoPalace,
+        ] {
+            let mut s = CombatSandbox::new(2026);
+            let _ = s.jump_to_biome(biome, RoomKind::Combat);
+            assert!(
+                s.enemies.iter().all(|e| matches!(
+                    e.kind,
+                    EnemyKind::PaperGrunt | EnemyKind::BronzeYaksha
+                )),
+                "{biome:?} 应沿用 A 线杂兵"
+            );
+        }
     }
 }

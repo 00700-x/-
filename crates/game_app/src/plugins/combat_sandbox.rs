@@ -21,6 +21,7 @@ const VERMILION: Color = Color::srgb(0.76, 0.20, 0.16);
 const THUNDER_GOLD: Color = Color::srgb(0.92, 0.72, 0.20);
 const KARMA_FIRE: Color = Color::srgb(0.92, 0.38, 0.12);
 const JADE_MAGICK: Color = Color::srgb(0.22, 0.49, 0.46);
+const WOOD_THORN: Color = Color::srgb(0.32, 0.62, 0.28);
 const PAPER_FLASH: Color = Color::srgb(0.98, 0.97, 0.94);
 const SOUL_CYAN: Color = Color::srgb(0.28, 0.74, 0.78);
 const STONE_GRAY: Color = Color::srgb(0.40, 0.41, 0.39);
@@ -577,12 +578,15 @@ fn handle_combat_event(
             pos,
             is_fire,
             is_thunder,
+            is_wood,
             ..
         } => {
             let color = if is_fire {
                 KARMA_FIRE
             } else if is_thunder {
                 THUNDER_GOLD
+            } else if is_wood {
+                WOOD_THORN
             } else {
                 JADE_MAGICK
             };
@@ -818,6 +822,10 @@ fn door_color(reward: DoorReward) -> Color {
     match reward {
         DoorReward::BoonThunder => THUNDER_GOLD,
         DoorReward::BoonStove => KARMA_FIRE,
+        DoorReward::BoonDragon => SOUL_CYAN,
+        DoorReward::BoonWood => WOOD_THORN,
+        DoorReward::BoonEarth => Color::srgb(0.52, 0.44, 0.30),
+        DoorReward::BoonMoon => Color::srgb(0.72, 0.78, 0.92),
         DoorReward::IncenseCoin => Color::srgb(0.75, 0.56, 0.18),
         DoorReward::HealTea => JADE_MAGICK,
         DoorReward::Shop => SOUL_CYAN,
@@ -892,6 +900,8 @@ fn render_sandbox_gizmos(
             KARMA_FIRE
         } else if z.is_thunder {
             THUNDER_GOLD
+        } else if z.is_wood {
+            WOOD_THORN
         } else {
             JADE_MAGICK
         };
@@ -927,6 +937,10 @@ fn render_sandbox_gizmos(
             match e.kind {
                 EnemyKind::PaperGrunt => INK_MID,
                 EnemyKind::BronzeYaksha => INK_DEEP,
+                EnemyKind::PaperEffigy => PAPER_FLASH,
+                EnemyKind::MistCraneMinion => Color::srgb(0.72, 0.80, 0.82),
+                EnemyKind::FallenSoldier => Color::srgb(0.42, 0.30, 0.16),
+                EnemyKind::HeavenGuard => Color::srgb(0.86, 0.72, 0.36),
                 EnemyKind::BlackGuard => Color::srgb(0.06, 0.06, 0.08),
                 EnemyKind::WhiteGuard => PAPER_FLASH,
                 EnemyKind::RiverGod => Color::srgb(0.14, 0.34, 0.38),
@@ -940,9 +954,11 @@ fn render_sandbox_gizmos(
         };
         gizmos.circle_2d(e.pos, e.radius, body_color);
         gizmos.circle_2d(e.pos, e.radius - 4.0, body_color);
-        if e.kind == EnemyKind::WhiteGuard {
+        if e.kind == EnemyKind::WhiteGuard || e.kind == EnemyKind::MistCraneMinion {
             gizmos.circle_2d(e.pos, e.radius, INK_DEEP);
             gizmos.circle_2d(e.pos, e.radius * 0.45, SOUL_CYAN);
+        } else if e.kind == EnemyKind::FallenSoldier || e.kind == EnemyKind::HeavenGuard {
+            gizmos.circle_2d(e.pos, e.radius * 0.55, THUNDER_GOLD.with_alpha(0.8));
         } else if e.kind == EnemyKind::BlackGuard {
             gizmos.circle_2d(e.pos, e.radius * 0.45, VERMILION);
         } else if e.kind == EnemyKind::RiverGod {

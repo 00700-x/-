@@ -140,13 +140,19 @@ impl RunDirector {
             ];
         }
 
-        // 第 4~5 房优先提供精英 / 奇遇房
-        let mut pool = vec![
-            DoorReward::BoonThunder,
-            DoorReward::BoonStove,
-            DoorReward::IncenseCoin,
-            DoorReward::HealTea,
-        ];
+        // 神敕门按路线分化：A 线雷火，B 线水木土月（对应各区守护神明）
+        let boon_rewards: Vec<DoorReward> = if self.biome.route() == crate::room::layout::RouteId::HeavenGate {
+            vec![
+                DoorReward::BoonDragon,
+                DoorReward::BoonWood,
+                DoorReward::BoonEarth,
+                DoorReward::BoonMoon,
+            ]
+        } else {
+            vec![DoorReward::BoonThunder, DoorReward::BoonStove]
+        };
+        let mut pool = boon_rewards;
+        pool.extend([DoorReward::IncenseCoin, DoorReward::HealTea]);
 
         // 避免连续出现同质奖励
         if let Some(last) = self.last_reward {
@@ -160,7 +166,12 @@ impl RunDirector {
         let has_shop = self.templates.iter().any(|t| t.kind == RoomKind::Shop);
 
         if next_depth == 4 && has_elite && !self.visited_elite {
-            picked.push((DoorReward::BoonThunder, RoomKind::Elite));
+            let elite_boon = if self.biome.route() == crate::room::layout::RouteId::HeavenGate {
+                DoorReward::BoonEarth
+            } else {
+                DoorReward::BoonThunder
+            };
+            picked.push((elite_boon, RoomKind::Elite));
         } else if next_depth == 3 && has_npc && !self.visited_npc {
             picked.push((DoorReward::Npc, RoomKind::Npc));
         } else if next_depth >= 5 && has_shop && !self.visited_shop {
@@ -249,5 +260,43 @@ mod tests {
 
         assert!(saw_shop, "Biome 1 should guarantee a Shop room");
         assert!(reached_boss, "Biome 1 should culminate in 黑白无常 Boss room");
+    }
+
+    #[test]
+    fn boon_door_rewards_follow_route() {
+        let route_b_boons = [
+            DoorReward::BoonDragon,
+            DoorReward::BoonWood,
+            DoorReward::BoonEarth,
+            DoorReward::BoonMoon,
+        ];
+        let route_a_boons = [DoorReward::BoonThunder, DoorReward::BoonStove];
+
+        for (biome, expected, forbidden) in [
+            (BiomeId::GhostMarket, &route_a_boons[..], &route_b_boons[..]),
+            (BiomeId::PaperVillage, &route_b_boons[..], &route_a_boons[..]),
+            (BiomeId::SouthGate, &route_b_boons[..], &route_a_boons[..]),
+        ] {
+            let mut director = RunDirector::new();
+            director.enter_biome(biome);
+            let mut saw_expected = false;
+            for seed in 0..40u64 {
+                let mut rng = SeededRngSet::from_seed(seed);
+                for _ in 0..5 {
+                    for door in director.generate_doors(&mut rng) {
+                        if expected.contains(&door.reward) {
+                            saw_expected = true;
+                        }
+                        assert!(
+                            !forbidden.contains(&door.reward),
+                            "{biome:?} 不应出现异路线神敕门 `{:?}`",
+                            door.reward
+                        );
+                    }
+                    director.advance_to(DoorReward::IncenseCoin, RoomKind::Combat, &mut rng);
+                }
+            }
+            assert!(saw_expected, "{biome:?} 应能生成路线专属神敕门");
+        }
     }
 }
