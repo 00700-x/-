@@ -3,6 +3,31 @@ name = "game_app"
 edition.workspace = true
 version.workspace = true
 
+[lib]
+name = "game_app"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "game_app"
+path = "src/main.rs"
+
+[package.metadata.android]
+package = "com.youming.tingbai"
+apk_name = "youming-tingbai"
+assets = "../../assets"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version = 24
+target_sdk_version = 34
+
+[package.metadata.android.application]
+label = "幽冥停摆"
+
+[[package.metadata.android.application.activity]]
+name = "android.app.NativeActivity"
+orientation = "landscape"
+
 [dependencies]
 game_core = { path = "../game_core" }
 bevy.workspace = true
