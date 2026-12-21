@@ -1,10 +1,11 @@
 use crate::boons::graph::{BoonDef, BoonPrereq, BoonSlot, BoonTier};
 
-/// 《幽冥停摆》神明总池：
+/// 《幽冥停摆》六大神明总池：
 /// - 雷部天尊（metal / 金雷）
 /// - 司灶神君（fire / 火）
 /// - 四海龙君（water / 水）
 /// - 山鬼 / 句芒（wood / 木）
+/// - 后土娘娘（earth / 土）
 /// - 太阴星君（yin / 阴月）
 /// + 跨系双重神敕（Duo）、传说神敕（Legendary）与五行圆满共鸣
 pub fn default_boon_catalog() -> Vec<BoonDef> {
@@ -226,6 +227,37 @@ pub fn default_boon_catalog() -> Vec<BoonDef> {
             element: "yin".into(),
             summary: "Ω 蓄力速度加快 35%，并提升真炁回复".into(),
             prereq: None,
+        },
+        // ===== 后土娘娘（earth / 土）=====
+        BoonDef {
+            id: "earth_special".into(),
+            name: "绝技敕 · 撼岳".into(),
+            god: "earth".into(),
+            slot: BoonSlot::Special,
+            tier: BoonTier::Core,
+            element: "earth".into(),
+            summary: "特技伤害 +40%，对护甲条造成重锤裂石打击".into(),
+            prereq: None,
+        },
+        BoonDef {
+            id: "earth_fortress".into(),
+            name: "奇术 · 厚土金身".into(),
+            god: "earth".into(),
+            slot: BoonSlot::Passive,
+            tier: BoonTier::Support,
+            element: "earth".into(),
+            summary: "常驻获得 20% 减伤（与人间香火叠加）".into(),
+            prereq: None,
+        },
+        BoonDef {
+            id: "earth_tremor".into(),
+            name: "奇术 · 地脉震荡".into(),
+            god: "earth".into(),
+            slot: BoonSlot::Passive,
+            tier: BoonTier::Support,
+            element: "earth".into(),
+            summary: "所有 Ω 技与镇山大印伤害 +35%（土系重击）".into(),
+            prereq: Some(BoonPrereq::HasAnyInGod("earth".into())),
         },
         // ===== 跨系双重神敕（Duo）=====
         BoonDef {

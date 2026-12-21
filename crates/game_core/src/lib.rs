@@ -3,6 +3,7 @@ pub mod boons;
 pub mod combat;
 pub mod dialogue;
 pub mod facts;
+pub mod hex_tree;
 pub mod meta;
 pub mod rng;
 pub mod room;

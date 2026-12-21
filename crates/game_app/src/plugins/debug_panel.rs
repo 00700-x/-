@@ -29,6 +29,7 @@ impl Plugin for DebugPanelPlugin {
                     toggle_debug_keys,
                     draw_hub_overlay,
                     draw_arcana_overlay,
+                    draw_hex_tree_overlay,
                     draw_dialogue_overlay,
                     draw_door_bar,
                     draw_shop_or_npc_overlay,
@@ -93,6 +94,13 @@ fn toggle_debug_keys(
             sandbox.0.open_boon_draft(None);
         }
     }
+    if keys.just_pressed(KeyCode::F3) {
+        if sandbox.0.hex_tree_open {
+            sandbox.0.close_hex_tree();
+        } else {
+            sandbox.0.open_hex_tree();
+        }
+    }
     if sandbox.0.active_dialogue.is_some()
         && (keys.just_pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Enter))
     {
@@ -106,7 +114,11 @@ fn draw_hub_overlay(
     mut sandbox: ResMut<SandboxRes>,
     mut save_paths: ResMut<SavePaths>,
 ) {
-    if sandbox.0.state_stack.flow != RunFlow::Hub || sandbox.0.active_dialogue.is_some() || sandbox.0.arcana_open {
+    if sandbox.0.state_stack.flow != RunFlow::Hub
+        || sandbox.0.active_dialogue.is_some()
+        || sandbox.0.arcana_open
+        || sandbox.0.hex_tree_open
+    {
         return;
     }
 
@@ -115,6 +127,7 @@ fn draw_hub_overlay(
     let mut start_run = false;
     let mut continue_run = false;
     let mut open_arcana = false;
+    let mut open_hex_tree = false;
     let mut toggle_incense: Option<bool> = None;
     let mut toggle_oath: Option<bool> = None;
 
@@ -165,9 +178,18 @@ fn draw_hub_overlay(
             ui.strong("出巡前筹备：");
             let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
             let cap = sandbox.0.arcana_board.capacity;
-            if ui.button(format!("命格符盘（神识 {used}/{cap}）")).clicked() {
-                open_arcana = true;
-            }
+            let star_pts = sandbox.0.hex_tree.star_points;
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(format!("命格符盘（神识 {used}/{cap}）")).clicked() {
+                    open_arcana = true;
+                }
+                if ui
+                    .button(format!("观星台 · 天机卦象 [F3]（星位 {star_pts}）"))
+                    .clicked()
+                {
+                    open_hex_tree = true;
+                }
+            });
 
             let mut incense = sandbox.0.meta_settings.incense_mode_enabled;
             if ui
@@ -210,6 +232,9 @@ fn draw_hub_overlay(
     }
     if open_arcana {
         sandbox.0.arcana_open = true;
+    }
+    if open_hex_tree {
+        sandbox.0.open_hex_tree();
     }
     if let Some(en) = toggle_incense {
         sandbox.0.set_incense_mode(en);
@@ -275,6 +300,79 @@ fn draw_arcana_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRe
     }
     if close {
         sandbox.0.arcana_open = false;
+    }
+}
+
+/// 观星台 · 天机卦象星盘（Overlay::HexTree）
+fn draw_hex_tree_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
+    if !sandbox.0.hex_tree_open {
+        return;
+    }
+
+    let ctx = contexts.ctx_mut();
+    let mut unlock_id: Option<String> = None;
+    let mut close = false;
+    let pts = sandbox.0.hex_tree.star_points;
+
+    egui::Window::new(format!("观星台 · 天机卦象（星位点：{pts}）"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .default_width(480.0)
+        .show(ctx, |ui| {
+            ui.small("斩灭精英或首领可获星位点，用来点亮「镇山大印」星盘分支。");
+            ui.separator();
+            for node in &sandbox.0.hex_catalog {
+                let unlocked = sandbox.0.hex_tree.is_unlocked(&node.id);
+                let can_unlock = sandbox.0.hex_tree.can_unlock(node);
+                let req_text = if node.requires_any.is_empty() {
+                    "根节点（无前置）".to_owned()
+                } else {
+                    let names: Vec<String> = node
+                        .requires_any
+                        .iter()
+                        .map(|rid| {
+                            sandbox
+                                .0
+                                .hex_catalog
+                                .iter()
+                                .find(|n| n.id == *rid)
+                                .map(|n| n.name.clone())
+                                .unwrap_or_else(|| rid.clone())
+                        })
+                        .collect();
+                    format!("前置（任一）：{}", names.join(" / "))
+                };
+                ui.horizontal(|ui| {
+                    let prefix = if unlocked { "★" } else { "☆" };
+                    ui.vertical(|ui| {
+                        ui.strong(format!("{prefix} {}（消耗 {} 星位）", node.name, node.cost));
+                        ui.small(&node.desc);
+                        ui.small(req_text);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if unlocked {
+                            ui.label("已点亮");
+                        } else if ui
+                            .add_enabled(can_unlock, egui::Button::new("点亮星位"))
+                            .clicked()
+                        {
+                            unlock_id = Some(node.id.clone());
+                        }
+                    });
+                });
+                ui.separator();
+            }
+            if ui.button("收起星盘 [F3]").clicked() {
+                close = true;
+            }
+        });
+
+    if let Some(id) = unlock_id {
+        sandbox.0.unlock_hex_node(&id);
+    }
+    if close {
+        sandbox.0.close_hex_tree();
     }
 }
 
@@ -456,6 +554,7 @@ fn draw_boon_draft_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
                             "dragon" => "四海龙君",
                             "wood" => "山鬼·句芒",
                             "moon" => "太阴星君",
+                            "earth" => "后土娘娘",
                             "duo" => "双重神敕 / 共鸣",
                             _ => &opt.boon.god,
                         };
@@ -579,6 +678,9 @@ fn draw_debug_panel(
                 }
                 if ui.button("满卦象").clicked() {
                     sandbox.0.player.hex_charge = sandbox.0.player.hex_max_charge;
+                }
+                if ui.button("+2 星位点").clicked() {
+                    sandbox.0.hex_tree.star_points += 2;
                 }
                 if ui.button("清空敌人").clicked() {
                     sandbox.0.enemies.clear();
