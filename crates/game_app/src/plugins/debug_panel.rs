@@ -50,6 +50,9 @@ fn ensure_cjk_font(mut contexts: EguiContexts, mut ui_state: ResMut<DebugUiState
     }
     ui_state.fonts_loaded = true;
 
+    let ctx = contexts.ctx_mut();
+    apply_ink_wash_theme(ctx);
+
     let candidates = [
         "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -73,12 +76,75 @@ fn ensure_cjk_font(mut contexts: EguiContexts, mut ui_state: ResMut<DebugUiState
                 .entry(egui::FontFamily::Monospace)
                 .or_default()
                 .push("cjk_ink".to_owned());
-            contexts.ctx_mut().set_fonts(fonts);
+            ctx.set_fonts(fonts);
             info!(path, "已为 bevy_egui 加载中文字体");
             return;
         }
     }
     warn!("未找到系统中文字体，UI 中文可能显示为方块");
+}
+
+/// 水墨国风 egui 主题：宣纸底、浓墨字、朱砂印、泥金描边
+fn apply_ink_wash_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::light();
+    let paper = egui::Color32::from_rgba_unmultiplied(244, 239, 228, 242);
+    let paper_dim = egui::Color32::from_rgba_unmultiplied(232, 224, 208, 238);
+    let paper_hover = egui::Color32::from_rgb(225, 214, 194);
+    let ink = egui::Color32::from_rgb(32, 30, 28);
+    let ink_soft = egui::Color32::from_rgb(66, 61, 56);
+    let vermilion = egui::Color32::from_rgb(186, 52, 42);
+    let gold = egui::Color32::from_rgb(176, 132, 56);
+
+    visuals.window_fill = paper;
+    visuals.panel_fill = paper_dim;
+    visuals.extreme_bg_color = egui::Color32::from_rgb(237, 231, 219);
+    visuals.faint_bg_color = egui::Color32::from_rgba_unmultiplied(48, 44, 40, 14);
+    visuals.override_text_color = Some(ink);
+    visuals.window_rounding = egui::Rounding::same(4.0);
+    visuals.menu_rounding = egui::Rounding::same(3.0);
+    visuals.window_stroke = egui::Stroke::new(1.5_f32, ink_soft);
+    visuals.window_shadow = egui::epaint::Shadow {
+        offset: egui::vec2(2.0, 3.0),
+        blur: 10.0,
+        spread: 0.0,
+        color: egui::Color32::from_rgba_unmultiplied(24, 20, 18, 60),
+    };
+
+    visuals.selection.bg_fill = vermilion;
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(252, 248, 240));
+
+    visuals.widgets.noninteractive.bg_fill = paper_dim;
+    visuals.widgets.noninteractive.bg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(168, 156, 138));
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, ink);
+    visuals.widgets.noninteractive.rounding = egui::Rounding::same(3.0);
+
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(236, 228, 212);
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(236, 228, 212);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, ink_soft);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, ink);
+    visuals.widgets.inactive.rounding = egui::Rounding::same(3.0);
+
+    visuals.widgets.hovered.bg_fill = paper_hover;
+    visuals.widgets.hovered.weak_bg_fill = paper_hover;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.5_f32, gold);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.2_f32, vermilion);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(3.0);
+
+    visuals.widgets.active.bg_fill = vermilion;
+    visuals.widgets.active.weak_bg_fill = vermilion;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, ink);
+    visuals.widgets.active.fg_stroke =
+        egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(252, 248, 240));
+    visuals.widgets.active.rounding = egui::Rounding::same(3.0);
+
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.window_margin = egui::Margin::same(12.0);
+    ctx.set_style(style);
 }
 
 fn toggle_debug_keys(

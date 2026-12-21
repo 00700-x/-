@@ -134,14 +134,20 @@ impl Plugin for CombatSandboxPlugin {
 
 fn setup_hud(mut commands: Commands) {
     commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(14.0),
-            left: Val::Px(18.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.0),
-            ..default()
-        })
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(14.0),
+                left: Val::Px(18.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.96, 0.94, 0.89, 0.72)),
+            BorderColor(Color::srgba(0.18, 0.17, 0.16, 0.55)),
+        ))
         .with_children(|parent| {
             parent
                 .spawn((
@@ -228,8 +234,12 @@ fn setup_hud(mut commands: Commands) {
             position_type: PositionType::Absolute,
             bottom: Val::Px(12.0),
             left: Val::Px(18.0),
+            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+            border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
+        BackgroundColor(Color::srgba(0.96, 0.94, 0.89, 0.72)),
+        BorderColor(Color::srgba(0.18, 0.17, 0.16, 0.35)),
         Text::new(
             "WASD Move | LMB/J Brush | RMB/K Blades | Q/E Qimen | Space Dash/Sprint | F Seal | 1/2/3 Doors | Tab Build | F1 Debug | F3 HexTree | R Reset | H Hitbox",
         ),
