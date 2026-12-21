@@ -2,12 +2,41 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum RouteId {
+    #[default]
+    Underworld,
+    HeavenGate,
+}
+
+impl RouteId {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            RouteId::Underworld => "下行 · 闯九幽（Route A）",
+            RouteId::HeavenGate => "上行 · 登天门（Route B）",
+        }
+    }
+
+    pub fn starting_biome(self) -> BiomeId {
+        match self {
+            RouteId::Underworld => BiomeId::GhostMarket,
+            RouteId::HeavenGate => BiomeId::PaperVillage,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum BiomeId {
+    // Route A: 下行 · 闯九幽
     #[default]
     GhostMarket,
     BloodRiver,
     WrongfulCity,
     SenluoPalace,
+    // Route B: 上行 · 登天门
+    PaperVillage,
+    ShuRoad,
+    RuinedYaochi,
+    SouthGate,
 }
 
 impl BiomeId {
@@ -17,6 +46,10 @@ impl BiomeId {
             BiomeId::BloodRiver => "奈何血河",
             BiomeId::WrongfulCity => "枉死城 · 刀山火海",
             BiomeId::SenluoPalace => "森罗大殿",
+            BiomeId::PaperVillage => "纸扎荒村",
+            BiomeId::ShuRoad => "雾锁蜀道",
+            BiomeId::RuinedYaochi => "破败瑶池",
+            BiomeId::SouthGate => "南天门",
         }
     }
 
@@ -26,6 +59,23 @@ impl BiomeId {
             BiomeId::BloodRiver => "河伯化身",
             BiomeId::WrongfulCity => "钟馗试炼",
             BiomeId::SenluoPalace => "阎罗天子",
+            BiomeId::PaperVillage => "纸嫁衣邪魅",
+            BiomeId::ShuRoad => "云雾仙鹤",
+            BiomeId::RuinedYaochi => "堕仙剑灵",
+            BiomeId::SouthGate => "天门镇守巨灵",
+        }
+    }
+
+    pub fn route(self) -> RouteId {
+        match self {
+            BiomeId::GhostMarket
+            | BiomeId::BloodRiver
+            | BiomeId::WrongfulCity
+            | BiomeId::SenluoPalace => RouteId::Underworld,
+            BiomeId::PaperVillage
+            | BiomeId::ShuRoad
+            | BiomeId::RuinedYaochi
+            | BiomeId::SouthGate => RouteId::HeavenGate,
         }
     }
 
@@ -35,6 +85,10 @@ impl BiomeId {
             BiomeId::BloodRiver => Some(BiomeId::WrongfulCity),
             BiomeId::WrongfulCity => Some(BiomeId::SenluoPalace),
             BiomeId::SenluoPalace => None,
+            BiomeId::PaperVillage => Some(BiomeId::ShuRoad),
+            BiomeId::ShuRoad => Some(BiomeId::RuinedYaochi),
+            BiomeId::RuinedYaochi => Some(BiomeId::SouthGate),
+            BiomeId::SouthGate => None,
         }
     }
 }
@@ -634,4 +688,137 @@ pub fn senluo_palace_templates() -> Vec<RoomTemplate> {
             ],
         },
     ]
+}
+
+fn route_b_trio(
+    prefix: &str,
+    combat_name: &str,
+    shop_name: &str,
+    boss_name: &str,
+    obs: Vec<ObstacleRect>,
+) -> Vec<RoomTemplate> {
+    vec![
+        RoomTemplate {
+            id: format!("{prefix}_01_combat"),
+            name: combat_name.into(),
+            kind: RoomKind::Combat,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![
+                Vec2::new(-300.0, 125.0),
+                Vec2::new(300.0, 125.0),
+                Vec2::new(-140.0, 175.0),
+                Vec2::new(140.0, 175.0),
+            ],
+            obstacles: obs.clone(),
+            lanterns: vec![
+                Vec2::new(-440.0, 220.0),
+                Vec2::new(440.0, 220.0),
+                Vec2::new(-440.0, -220.0),
+                Vec2::new(440.0, -220.0),
+            ],
+        },
+        RoomTemplate {
+            id: format!("{prefix}_02_shop"),
+            name: shop_name.into(),
+            kind: RoomKind::Shop,
+            player_spawn: Vec2::new(0.0, -180.0),
+            enemy_spawns: vec![],
+            obstacles: vec![ObstacleRect {
+                center: Vec2::new(0.0, 90.0),
+                half_size: Vec2::new(82.0, 26.0),
+            }],
+            lanterns: vec![Vec2::new(-155.0, 120.0), Vec2::new(155.0, 120.0)],
+        },
+        RoomTemplate {
+            id: format!("{prefix}_03_boss"),
+            name: boss_name.into(),
+            kind: RoomKind::Boss,
+            player_spawn: Vec2::new(0.0, -210.0),
+            enemy_spawns: vec![Vec2::new(0.0, 135.0)],
+            obstacles: obs,
+            lanterns: vec![
+                Vec2::new(-450.0, 235.0),
+                Vec2::new(0.0, 235.0),
+                Vec2::new(450.0, 235.0),
+                Vec2::new(-450.0, -235.0),
+                Vec2::new(450.0, -235.0),
+            ],
+        },
+    ]
+}
+
+/// 纸扎荒村（Route B Biome 1）3 张手工模板
+pub fn paper_village_templates() -> Vec<RoomTemplate> {
+    route_b_trio(
+        "pv",
+        "纸人村口",
+        "祠堂香案",
+        "喜堂 · 纸嫁衣邪魅",
+        vec![
+            ObstacleRect {
+                center: Vec2::new(-220.0, 0.0),
+                half_size: Vec2::new(32.0, 32.0),
+            },
+            ObstacleRect {
+                center: Vec2::new(220.0, 0.0),
+                half_size: Vec2::new(32.0, 32.0),
+            },
+        ],
+    )
+}
+
+/// 雾锁蜀道（Route B Biome 2）3 张手工模板
+pub fn shu_road_templates() -> Vec<RoomTemplate> {
+    route_b_trio(
+        "sr",
+        "悬空栈道",
+        "山驿茶棚",
+        "云顶平台 · 云雾仙鹤",
+        vec![
+            ObstacleRect {
+                center: Vec2::new(-285.0, 10.0),
+                half_size: Vec2::new(48.0, 24.0),
+            },
+            ObstacleRect {
+                center: Vec2::new(285.0, 10.0),
+                half_size: Vec2::new(48.0, 24.0),
+            },
+        ],
+    )
+}
+
+/// 破败瑶池（Route B Biome 3）3 张手工模板
+pub fn ruined_yaochi_templates() -> Vec<RoomTemplate> {
+    route_b_trio(
+        "ry",
+        "残破白玉栏",
+        "仙酿摊位",
+        "瑶池仙岛 · 堕仙剑灵",
+        vec![
+            ObstacleRect {
+                center: Vec2::new(0.0, 0.0),
+                half_size: Vec2::new(44.0, 28.0),
+            },
+        ],
+    )
+}
+
+/// 南天门（Route B Biome 4 终局）3 张手工模板
+pub fn south_gate_templates() -> Vec<RoomTemplate> {
+    route_b_trio(
+        "sg",
+        "登天玉阶",
+        "天门整备",
+        "南天门下 · 天门镇守巨灵",
+        vec![
+            ObstacleRect {
+                center: Vec2::new(-300.0, -10.0),
+                half_size: Vec2::new(38.0, 38.0),
+            },
+            ObstacleRect {
+                center: Vec2::new(300.0, -10.0),
+                half_size: Vec2::new(38.0, 38.0),
+            },
+        ],
+    )
 }

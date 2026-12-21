@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use game_core::facts::WorldFacts;
 use game_core::rng::SeededRngSet;
 use game_core::state::{GameStateStack, RunFlow};
+use plugins::audio::ProceduralAudioPlugin;
 use plugins::combat_sandbox::CombatSandboxPlugin;
 use plugins::debug_panel::DebugPanelPlugin;
 use plugins::ink_shader::InkShaderPlugin;
@@ -31,14 +32,14 @@ impl Default for CoreState {
 
 fn setup(mut commands: Commands, core: Res<CoreState>) {
     commands.spawn(Camera2d);
-    info!(flow = ?core.stack.flow, "《幽冥停摆》· Route A 四大幽冥域 + 水墨 Shader 启动");
+    info!(flow = ?core.stack.flow, "《幽冥停摆》· 双路线（九幽 / 天门）+ 程序化音频启动");
 }
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "《幽冥停摆》 - Route A Complete & Ink Shader".into(),
+                title: "《幽冥停摆》 - Route A & B + Procedural Audio".into(),
                 resolution: (1280.0_f32, 720.0_f32).into(),
                 ..default()
             }),
@@ -48,7 +49,13 @@ fn main() {
         .insert_resource(ClearColor(Color::srgb(0.95, 0.94, 0.91)))
         .init_resource::<CoreState>()
         .init_resource::<VfxRng>()
-        .add_plugins((CombatSandboxPlugin, DebugPanelPlugin, InkShaderPlugin, SavePlugin))
+        .add_plugins((
+            CombatSandboxPlugin,
+            DebugPanelPlugin,
+            InkShaderPlugin,
+            ProceduralAudioPlugin,
+            SavePlugin,
+        ))
         .add_systems(Startup, setup)
         .run();
 }

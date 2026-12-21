@@ -186,8 +186,13 @@ fn draw_hub_overlay(
             }
 
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("启程前往「鬼市灯街」").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("启程 · 下行闯九幽（鬼市灯街）").clicked() {
+                    sandbox.0.selected_route = game_core::room::layout::RouteId::Underworld;
+                    start_run = true;
+                }
+                if ui.button("启程 · 上行登天门（纸扎荒村）").clicked() {
+                    sandbox.0.selected_route = game_core::room::layout::RouteId::HeavenGate;
                     start_run = true;
                 }
                 if has_run_save && ui.button("断点续玩 (save_run.ron)").clicked() {
@@ -611,6 +616,16 @@ fn draw_debug_panel(
                     let _ = sandbox
                         .0
                         .jump_to_biome(game_core::room::layout::BiomeId::SenluoPalace, RoomKind::Boss);
+                }
+                if ui.button("纸嫁衣").clicked() {
+                    let _ = sandbox
+                        .0
+                        .jump_to_biome(game_core::room::layout::BiomeId::PaperVillage, RoomKind::Boss);
+                }
+                if ui.button("南天门").clicked() {
+                    let _ = sandbox
+                        .0
+                        .jump_to_biome(game_core::room::layout::BiomeId::SouthGate, RoomKind::Boss);
                 }
             });
 

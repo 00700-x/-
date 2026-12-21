@@ -19,7 +19,9 @@ use crate::facts::WorldFacts;
 use crate::meta::{default_arcana_catalog, ArcanaBoard, ArcanaCard, MetaSettings};
 use crate::rng::SeededRngSet;
 use crate::room::director::RunDirector;
-use crate::room::layout::{BiomeId, DoorReward, ExitDoor, ObstacleRect, RoomKind, RoomTemplate};
+use crate::room::layout::{
+    BiomeId, DoorReward, ExitDoor, ObstacleRect, RoomKind, RoomTemplate, RouteId,
+};
 use crate::save::{MetaSave, RunSave, SAVE_SCHEMA_VERSION};
 use crate::state::{GameStateStack, Overlay, RunFlow};
 
@@ -57,6 +59,14 @@ pub enum EnemyKind {
     ZhongKuiBoss,
     /// 阎罗天子（第四区终局 Boss）：八荒生死符阵 + 天子御印冲锋
     YanluoBoss,
+    /// 纸嫁衣邪魅（Route B 第 1 区 Boss）
+    PaperBrideBoss,
+    /// 云雾仙鹤（Route B 第 2 区 Boss）
+    MistCraneBoss,
+    /// 堕仙剑灵（Route B 第 3 区 Boss）
+    FallenImmortalBoss,
+    /// 天门镇守巨灵（Route B 终局 Boss）
+    HeavenMarshalBoss,
 }
 
 impl EnemyKind {
@@ -69,6 +79,10 @@ impl EnemyKind {
             EnemyKind::RiverGod => "河伯化身",
             EnemyKind::ZhongKuiBoss => "钟馗试炼",
             EnemyKind::YanluoBoss => "阎罗天子",
+            EnemyKind::PaperBrideBoss => "纸嫁衣邪魅",
+            EnemyKind::MistCraneBoss => "云雾仙鹤",
+            EnemyKind::FallenImmortalBoss => "堕仙剑灵",
+            EnemyKind::HeavenMarshalBoss => "天门镇守巨灵",
         }
     }
 
@@ -80,6 +94,10 @@ impl EnemyKind {
                 | EnemyKind::RiverGod
                 | EnemyKind::ZhongKuiBoss
                 | EnemyKind::YanluoBoss
+                | EnemyKind::PaperBrideBoss
+                | EnemyKind::MistCraneBoss
+                | EnemyKind::FallenImmortalBoss
+                | EnemyKind::HeavenMarshalBoss
         )
     }
 }
@@ -323,6 +341,7 @@ pub struct CombatSandbox {
     pub save_dirty_meta: bool,
     pub save_dirty_run: bool,
     pub weapon_aspect: WeaponAspectId,
+    pub selected_route: RouteId,
 }
 
 impl CombatSandbox {
@@ -380,6 +399,7 @@ impl CombatSandbox {
             save_dirty_meta: false,
             save_dirty_run: false,
             weapon_aspect: WeaponAspectId::default(),
+            selected_route: RouteId::default(),
         };
         s.apply_arcana_bonuses_to_fresh_run();
         s
@@ -411,8 +431,13 @@ impl CombatSandbox {
         self.coins = coins;
     }
 
+    pub fn start_run_on_route(&mut self, route: RouteId) {
+        self.selected_route = route;
+        self.start_new_run();
+    }
+
     pub fn start_new_run(&mut self) {
-        self.director.reset();
+        self.director.enter_biome(self.selected_route.starting_biome());
         self.facts.inc_counter("runs_count", 1);
         self.sync_incense_fact();
         self.player = Player::default();
@@ -657,6 +682,22 @@ impl CombatSandbox {
                     let p_boss = self.current_room.enemy_spawns[0];
                     self.spawn_enemy(EnemyKind::YanluoBoss, p_boss, 1.0);
                 }
+                BiomeId::PaperVillage => {
+                    let p_boss = self.current_room.enemy_spawns[0];
+                    self.spawn_enemy(EnemyKind::PaperBrideBoss, p_boss, 1.0);
+                }
+                BiomeId::ShuRoad => {
+                    let p_boss = self.current_room.enemy_spawns[0];
+                    self.spawn_enemy(EnemyKind::MistCraneBoss, p_boss, 1.0);
+                }
+                BiomeId::RuinedYaochi => {
+                    let p_boss = self.current_room.enemy_spawns[0];
+                    self.spawn_enemy(EnemyKind::FallenImmortalBoss, p_boss, 1.0);
+                }
+                BiomeId::SouthGate => {
+                    let p_boss = self.current_room.enemy_spawns[0];
+                    self.spawn_enemy(EnemyKind::HeavenMarshalBoss, p_boss, 1.0);
+                }
             },
         }
 
@@ -678,6 +719,10 @@ impl CombatSandbox {
             EnemyKind::RiverGod => (34.0, 420.0 * oath, Some(Armor::new(190.0 * oath))),
             EnemyKind::ZhongKuiBoss => (34.0, 520.0 * oath, Some(Armor::new(230.0 * oath))),
             EnemyKind::YanluoBoss => (38.0, 680.0 * oath, Some(Armor::new(300.0 * oath))),
+            EnemyKind::PaperBrideBoss => (28.0, 360.0 * oath, Some(Armor::new(160.0 * oath))),
+            EnemyKind::MistCraneBoss => (30.0, 460.0 * oath, Some(Armor::new(195.0 * oath))),
+            EnemyKind::FallenImmortalBoss => (32.0, 560.0 * oath, Some(Armor::new(240.0 * oath))),
+            EnemyKind::HeavenMarshalBoss => (40.0, 740.0 * oath, Some(Armor::new(320.0 * oath))),
         };
         self.enemies.push(Enemy {
             id,
@@ -1022,6 +1067,10 @@ impl CombatSandbox {
                     BiomeId::BloodRiver => self.facts.set_flag("cleared_biome_2"),
                     BiomeId::WrongfulCity => self.facts.set_flag("cleared_biome_3"),
                     BiomeId::SenluoPalace => self.facts.set_flag("cleared_biome_4"),
+                    BiomeId::PaperVillage => self.facts.set_flag("cleared_heaven_1"),
+                    BiomeId::ShuRoad => self.facts.set_flag("cleared_heaven_2"),
+                    BiomeId::RuinedYaochi => self.facts.set_flag("cleared_heaven_3"),
+                    BiomeId::SouthGate => self.facts.set_flag("cleared_heaven_4"),
                 }
                 if self.director.biome.next().is_some() {
                     self.save_dirty_meta = true;
@@ -1088,11 +1137,22 @@ impl CombatSandbox {
         self.sync_incense_fact();
 
         if victory {
-            self.facts.set_flag("cleared_biome_1");
-            self.facts.set_flag("cleared_biome_2");
-            self.facts.set_flag("cleared_biome_3");
-            self.facts.set_flag("cleared_biome_4");
-            self.settlement_reason = "已击败阎罗天子，重启岁星轮回仪，九幽秩序复归！".into();
+            match self.director.biome.route() {
+                RouteId::Underworld => {
+                    self.facts.set_flag("cleared_biome_1");
+                    self.facts.set_flag("cleared_biome_2");
+                    self.facts.set_flag("cleared_biome_3");
+                    self.facts.set_flag("cleared_biome_4");
+                    self.settlement_reason = "已击败阎罗天子，重启岁星轮回仪，九幽秩序复归！".into();
+                }
+                RouteId::HeavenGate => {
+                    self.facts.set_flag("cleared_heaven_1");
+                    self.facts.set_flag("cleared_heaven_2");
+                    self.facts.set_flag("cleared_heaven_3");
+                    self.facts.set_flag("cleared_heaven_4");
+                    self.settlement_reason = "已叩开南天门，镇守巨灵放行，天庭神位重新连通！".into();
+                }
+            }
         } else {
             self.facts.inc_counter("death_count", 1);
             self.meta_settings.record_death();
@@ -1923,6 +1983,10 @@ impl CombatSandbox {
                         EnemyKind::RiverGod => (108.0, 360.0, 0.62),
                         EnemyKind::ZhongKuiBoss => (135.0, 280.0, 0.52),
                         EnemyKind::YanluoBoss => (125.0, 380.0, 0.55),
+                        EnemyKind::PaperBrideBoss => (122.0, 330.0, 0.56),
+                        EnemyKind::MistCraneBoss => (145.0, 380.0, 0.50),
+                        EnemyKind::FallenImmortalBoss => (150.0, 340.0, 0.48),
+                        EnemyKind::HeavenMarshalBoss => (118.0, 390.0, 0.56),
                     };
                     if enemy.kind == EnemyKind::WhiteGuard && dist < 170.0 {
                         enemy.pos -= dir_to_player * speed * 0.6 * slow_mul * FIXED_DT;
@@ -1938,15 +2002,7 @@ impl CombatSandbox {
                 }
                 EnemyAiState::Windup => {
                     enemy.state_timer -= FIXED_DT;
-                    if matches!(
-                        enemy.kind,
-                        EnemyKind::BronzeYaksha
-                            | EnemyKind::BlackGuard
-                            | EnemyKind::WhiteGuard
-                            | EnemyKind::RiverGod
-                            | EnemyKind::ZhongKuiBoss
-                            | EnemyKind::YanluoBoss
-                    ) {
+                    if enemy.kind != EnemyKind::PaperGrunt {
                         enemy.facing = dir_to_player;
                     }
                     if enemy.state_timer <= 0.0 {
@@ -1959,52 +2015,40 @@ impl CombatSandbox {
                             EnemyKind::RiverGod => 0.42,
                             EnemyKind::ZhongKuiBoss => 0.38,
                             EnemyKind::YanluoBoss => 0.44,
+                            EnemyKind::PaperBrideBoss => 0.34,
+                            EnemyKind::MistCraneBoss => 0.38,
+                            EnemyKind::FallenImmortalBoss => 0.40,
+                            EnemyKind::HeavenMarshalBoss => 0.48,
                         };
                     }
                 }
                 EnemyAiState::Attack => {
                     enemy.state_timer -= FIXED_DT;
-                    if enemy.kind == EnemyKind::RiverGod && !enemy.ranged_shot_done {
-                        enemy.ranged_shot_done = true;
-                        let base_angle = enemy.facing.to_angle();
-                        for i in 0..6 {
-                            let angle = base_angle + (i as f32) * (std::f32::consts::TAU / 6.0);
-                            let d = Vec2::from_angle(angle);
-                            new_projectiles.push(Projectile {
-                                pos: enemy.pos + d * 32.0,
-                                vel: d * 265.0,
-                                radius: 11.0,
-                                damage: 15.0,
-                                life: 2.6,
-                            });
-                        }
-                    } else if enemy.kind == EnemyKind::ZhongKuiBoss && !enemy.ranged_shot_done {
-                        enemy.ranged_shot_done = true;
-                        let base_angle = enemy.facing.to_angle();
-                        for i in 0..4 {
-                            let angle = base_angle + (i as f32) * (std::f32::consts::TAU / 4.0);
-                            let d = Vec2::from_angle(angle);
-                            new_projectiles.push(Projectile {
-                                pos: enemy.pos + d * 32.0,
-                                vel: d * 310.0,
-                                radius: 11.0,
-                                damage: 17.0,
-                                life: 2.4,
-                            });
-                        }
-                    } else if enemy.kind == EnemyKind::YanluoBoss && !enemy.ranged_shot_done {
-                        enemy.ranged_shot_done = true;
-                        let base_angle = enemy.facing.to_angle();
-                        for i in 0..8 {
-                            let angle = base_angle + (i as f32) * (std::f32::consts::TAU / 8.0);
-                            let d = Vec2::from_angle(angle);
-                            new_projectiles.push(Projectile {
-                                pos: enemy.pos + d * 36.0,
-                                vel: d * 290.0,
-                                radius: 12.0,
-                                damage: 18.0,
-                                life: 2.8,
-                            });
+                    let volley = match enemy.kind {
+                        EnemyKind::RiverGod => Some((6usize, 265.0, 11.0, 15.0)),
+                        EnemyKind::ZhongKuiBoss => Some((4, 310.0, 11.0, 17.0)),
+                        EnemyKind::YanluoBoss => Some((8, 290.0, 12.0, 18.0)),
+                        EnemyKind::PaperBrideBoss => Some((5, 285.0, 10.0, 14.0)),
+                        EnemyKind::MistCraneBoss => Some((6, 330.0, 10.0, 16.0)),
+                        EnemyKind::FallenImmortalBoss => Some((8, 320.0, 10.0, 18.0)),
+                        EnemyKind::HeavenMarshalBoss => Some((10, 275.0, 12.0, 20.0)),
+                        _ => None,
+                    };
+                    if let Some((count, speed, radius, dmg)) = volley {
+                        if !enemy.ranged_shot_done {
+                            enemy.ranged_shot_done = true;
+                            let base_angle = enemy.facing.to_angle();
+                            for i in 0..count {
+                                let angle = base_angle + (i as f32) * (std::f32::consts::TAU / count as f32);
+                                let d = Vec2::from_angle(angle);
+                                new_projectiles.push(Projectile {
+                                    pos: enemy.pos + d * 34.0,
+                                    vel: d * speed,
+                                    radius,
+                                    damage: dmg,
+                                    life: 2.6,
+                                });
+                            }
                         }
                     }
                     if enemy.kind == EnemyKind::WhiteGuard {
@@ -2030,6 +2074,10 @@ impl CombatSandbox {
                             EnemyKind::RiverGod => 380.0,
                             EnemyKind::ZhongKuiBoss => 520.0,
                             EnemyKind::YanluoBoss => 460.0,
+                            EnemyKind::PaperBrideBoss => 360.0,
+                            EnemyKind::MistCraneBoss => 480.0,
+                            EnemyKind::FallenImmortalBoss => 540.0,
+                            EnemyKind::HeavenMarshalBoss => 420.0,
                         };
                         enemy.pos += enemy.facing * attack_speed * slow_mul * FIXED_DT;
 
@@ -2045,6 +2093,10 @@ impl CombatSandbox {
                                     EnemyKind::RiverGod => 24.0,
                                     EnemyKind::ZhongKuiBoss => 26.0,
                                     EnemyKind::YanluoBoss => 30.0,
+                                    EnemyKind::PaperBrideBoss => 20.0,
+                                    EnemyKind::MistCraneBoss => 22.0,
+                                    EnemyKind::FallenImmortalBoss => 26.0,
+                                    EnemyKind::HeavenMarshalBoss => 32.0,
                                 };
                                 let dmg = base_dmg * (1.0 - self.meta_settings.damage_reduction());
                                 self.player.hp = (self.player.hp - dmg).max(0.0);
@@ -2066,6 +2118,10 @@ impl CombatSandbox {
                             EnemyKind::RiverGod => 0.72,
                             EnemyKind::ZhongKuiBoss => 0.62,
                             EnemyKind::YanluoBoss => 0.68,
+                            EnemyKind::PaperBrideBoss => 0.62,
+                            EnemyKind::MistCraneBoss => 0.60,
+                            EnemyKind::FallenImmortalBoss => 0.58,
+                            EnemyKind::HeavenMarshalBoss => 0.70,
                         };
                     }
                 }
@@ -2266,6 +2322,45 @@ mod tests {
         assert_eq!(s.state_stack.flow, RunFlow::Settlement);
         assert!(s.settlement_victory);
         assert!(s.facts.has_flag("cleared_biome_4"));
+    }
+
+    #[test]
+    fn route_b_all_four_biomes_chain_to_south_gate_victory() {
+        let mut s = CombatSandbox::new(88);
+        s.start_run_on_route(RouteId::HeavenGate);
+        assert_eq!(s.director.biome, BiomeId::PaperVillage);
+
+        let _ = s.jump_to_biome(BiomeId::PaperVillage, RoomKind::Boss);
+        assert_eq!(s.enemies[0].kind, EnemyKind::PaperBrideBoss);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert!(s.facts.has_flag("cleared_heaven_1"));
+
+        let _ = s.enter_door(0);
+        assert_eq!(s.director.biome, BiomeId::ShuRoad);
+        let _ = s.jump_to_biome(BiomeId::ShuRoad, RoomKind::Boss);
+        assert_eq!(s.enemies[0].kind, EnemyKind::MistCraneBoss);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert!(s.facts.has_flag("cleared_heaven_2"));
+
+        let _ = s.enter_door(0);
+        assert_eq!(s.director.biome, BiomeId::RuinedYaochi);
+        let _ = s.jump_to_biome(BiomeId::RuinedYaochi, RoomKind::Boss);
+        assert_eq!(s.enemies[0].kind, EnemyKind::FallenImmortalBoss);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert!(s.facts.has_flag("cleared_heaven_3"));
+
+        let _ = s.enter_door(0);
+        assert_eq!(s.director.biome, BiomeId::SouthGate);
+        let _ = s.jump_to_biome(BiomeId::SouthGate, RoomKind::Boss);
+        assert_eq!(s.enemies[0].kind, EnemyKind::HeavenMarshalBoss);
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert_eq!(s.state_stack.flow, RunFlow::Settlement);
+        assert!(s.settlement_victory);
+        assert!(s.facts.has_flag("cleared_heaven_4"));
     }
 
     #[test]
