@@ -16,6 +16,7 @@ use crate::combat::pipeline::{resolve_damage, DamageModifier};
 use crate::combat::weapon::{behavior_for, SpecialTraitEffect, WeaponAspectId};
 use crate::dialogue::{default_dialogues, mark_seen, pick_next, DialogueEntry};
 use crate::facts::WorldFacts;
+use crate::hex_tree::{default_hex_tree_catalog, HexNode, HexTreeState};
 use crate::meta::{default_arcana_catalog, ArcanaBoard, ArcanaCard, MetaSettings};
 use crate::rng::SeededRngSet;
 use crate::room::director::RunDirector;
@@ -342,6 +343,9 @@ pub struct CombatSandbox {
     pub save_dirty_run: bool,
     pub weapon_aspect: WeaponAspectId,
     pub selected_route: RouteId,
+    pub hex_catalog: Vec<HexNode>,
+    pub hex_tree: HexTreeState,
+    pub hex_tree_open: bool,
 }
 
 impl CombatSandbox {
@@ -400,9 +404,38 @@ impl CombatSandbox {
             save_dirty_run: false,
             weapon_aspect: WeaponAspectId::default(),
             selected_route: RouteId::default(),
+            hex_catalog: default_hex_tree_catalog(),
+            hex_tree: HexTreeState::default(),
+            hex_tree_open: false,
         };
         s.apply_arcana_bonuses_to_fresh_run();
         s
+    }
+
+    pub fn effective_damage_reduction(&self) -> f32 {
+        let mut dr = self.meta_settings.damage_reduction();
+        if let Some(r) = self.boons.rarity_of("earth_fortress") {
+            dr += 0.20 * r.multiplier();
+        }
+        dr.min(0.85)
+    }
+
+    pub fn open_hex_tree(&mut self) {
+        self.hex_tree_open = true;
+        if self.state_stack.top_overlay() != Some(Overlay::HexTree) {
+            self.state_stack.push_overlay(Overlay::HexTree);
+        }
+    }
+
+    pub fn close_hex_tree(&mut self) {
+        self.hex_tree_open = false;
+        if self.state_stack.top_overlay() == Some(Overlay::HexTree) {
+            self.state_stack.pop_overlay();
+        }
+    }
+
+    pub fn unlock_hex_node(&mut self, id: &str) -> bool {
+        self.hex_tree.unlock(id, &self.hex_catalog)
     }
 
     pub fn set_weapon_aspect(&mut self, aspect: WeaponAspectId) {
@@ -457,6 +490,8 @@ impl CombatSandbox {
         self.damage_logs.clear();
         self.active_dialogue = None;
         self.arcana_open = false;
+        self.hex_tree = HexTreeState::default();
+        self.hex_tree_open = false;
         self.apply_arcana_bonuses_to_fresh_run();
         self.current_room = self.director.pick_template(RoomKind::Combat, &mut self.rng);
         self.setup_current_room();
@@ -917,8 +952,9 @@ impl CombatSandbox {
         } else {
             self.player.magick = (self.player.magick - amount).max(0.0);
         }
+        let rate = 1.45 * self.hex_tree.charge_multiplier();
         self.player.hex_charge =
-            (self.player.hex_charge + amount * 1.45).min(self.player.hex_max_charge);
+            (self.player.hex_charge + amount * rate).min(self.player.hex_max_charge);
     }
 
     fn restore_magick(&mut self, amount: f32) {
@@ -967,6 +1003,16 @@ impl CombatSandbox {
         {
             mods.push(DamageModifier::additive_pct("arcana_seal", 0.25));
         }
+        if matches!(source_kind, SourceKind::Special) {
+            if let Some(r) = self.boons.rarity_of("earth_special") {
+                mods.push(DamageModifier::additive_pct("earth_special", 0.40 * r.multiplier()));
+            }
+        }
+        if matches!(source_kind, SourceKind::Omega | SourceKind::Hex) {
+            if let Some(r) = self.boons.rarity_of("earth_tremor") {
+                mods.push(DamageModifier::additive_pct("earth_tremor", 0.35 * r.multiplier()));
+            }
+        }
         if self.boons.has_boon("infusion_five_elements") {
             mods.push(DamageModifier::mult("infusion_five_elements", 1.35));
         }
@@ -976,6 +1022,12 @@ impl CombatSandbox {
             }
             if matches!(source_kind, SourceKind::Special) && self.boons.has_boon("thunder_special") {
                 mods.push(DamageModifier::mult("thunder_special_crack", 1.50));
+            }
+            if matches!(source_kind, SourceKind::Special) && self.boons.has_boon("earth_special") {
+                mods.push(DamageModifier::mult("earth_special_crack", 1.40));
+            }
+            if matches!(source_kind, SourceKind::Hex) && self.hex_tree.seal_armor_mult() > 1.0 {
+                mods.push(DamageModifier::mult("hex_armor_shred", self.hex_tree.seal_armor_mult()));
             }
         }
         if target_in_fire_cast {
@@ -1073,6 +1125,7 @@ impl CombatSandbox {
                     BiomeId::SouthGate => self.facts.set_flag("cleared_heaven_4"),
                 }
                 if self.director.biome.next().is_some() {
+                    self.hex_tree.star_points += 1;
                     self.save_dirty_meta = true;
                     self.save_dirty_run = true;
                     self.doors_unlocked = true;
@@ -1093,6 +1146,9 @@ impl CombatSandbox {
                 }
             }
             if matches!(self.current_room.kind, RoomKind::Combat | RoomKind::Elite) {
+                if self.current_room.kind == RoomKind::Elite {
+                    self.hex_tree.star_points += 1;
+                }
                 let reward = self.director.current_reward;
                 events.push(CombatEvent::RoomCleared {
                     room_name: self.current_room.name.clone(),
@@ -1168,7 +1224,12 @@ impl CombatSandbox {
     fn trigger_hex_mountain_seal(&mut self, events: &mut Vec<CombatEvent>) {
         self.player.hex_charge = 0.0;
         let center = self.player.pos;
-        let radius = 300.0;
+        let radius = self.hex_tree.seal_radius();
+        let base_dmg = self.hex_tree.seal_base_damage();
+        let heal = self.hex_tree.seal_heal_amount();
+        if heal > 0.0 {
+            self.player.hp = (self.player.hp + heal).min(self.player.max_hp);
+        }
         self.hitstop_frames = self.hitstop_frames.max(8);
         events.push(CombatEvent::HexCast { pos: center, radius });
 
@@ -1180,7 +1241,7 @@ impl CombatSandbox {
             .collect();
 
         for (id, pos, armored, in_fire) in targets {
-            let dmg = self.compute_damage(SourceKind::Hex, 120.0, 0, armored, in_fire);
+            let dmg = self.compute_damage(SourceKind::Hex, base_dmg, 0, armored, in_fire);
             let dir = (pos - center).normalize_or_zero();
             self.deal_damage_to_enemy(id, dmg, dir * 420.0, true, HitElement::CinnabarSeal, 0, events);
         }
@@ -1936,6 +1997,7 @@ impl CombatSandbox {
     fn tick_enemies(&mut self, events: &mut Vec<CombatEvent>) {
         let player_pos = self.player.pos;
         let player_radius = self.player.radius;
+        let damage_reduction = self.effective_damage_reduction();
         let mut fire_dots = Vec::new();
         let mut new_projectiles = Vec::new();
 
@@ -2098,7 +2160,7 @@ impl CombatSandbox {
                                     EnemyKind::FallenImmortalBoss => 26.0,
                                     EnemyKind::HeavenMarshalBoss => 32.0,
                                 };
-                                let dmg = base_dmg * (1.0 - self.meta_settings.damage_reduction());
+                                let dmg = base_dmg * (1.0 - damage_reduction);
                                 self.player.hp = (self.player.hp - dmg).max(0.0);
                                 self.player.flash_timer = 0.16;
                                 self.player.invuln_timer = 0.45;
@@ -2171,7 +2233,7 @@ impl CombatSandbox {
 
             if hit_player {
                 if !self.player.is_invulnerable() && !self.god_mode {
-                    let dmg = p.damage * (1.0 - self.meta_settings.damage_reduction());
+                    let dmg = p.damage * (1.0 - self.effective_damage_reduction());
                     self.player.hp = (self.player.hp - dmg).max(0.0);
                     self.player.flash_timer = 0.16;
                     self.player.invuln_timer = 0.40;
