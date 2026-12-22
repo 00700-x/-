@@ -1,0 +1,60 @@
+name: Deploy Web (WASM) to GitHub Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install matching wasm-bindgen-cli
+        run: |
+          WBG_VER=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)
+          echo "Installing wasm-bindgen-cli v$WBG_VER"
+          cargo install wasm-bindgen-cli --version "$WBG_VER" --locked
+      - name: Build WASM release binary
+        run: cargo build --release --target wasm32-unknown-unknown -p game_app --bin youming-tingbai
+      - name: Generate JS bindings and assemble site
+        run: |
+          mkdir -p dist-web/assets/shaders
+          wasm-bindgen --no-typescript --target web \
+            --out-dir dist-web \
+            --out-name youming-tingbai \
+            target/wasm32-unknown-unknown/release/youming-tingbai.wasm
+          cp web/index.html dist-web/index.html
+          cp assets/shaders/ink_paper.wgsl dist-web/assets/shaders/ink_paper.wgsl
+          ls -lh dist-web/
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-web
+
+  deploy-pages:
+    needs: build-web
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

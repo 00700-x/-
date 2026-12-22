@@ -44,7 +44,28 @@ impl Plugin for DebugPanelPlugin {
     }
 }
 
-/// 自动探测并加载系统中文字体（优先 Noto Serif CJK，贴合水墨国风）
+const EMBEDDED_CJK_FONT: &[u8] =
+    include_bytes!("../../../../assets/fonts/ink_cjk_subset.ttf");
+
+fn install_cjk_font(ctx: &egui::Context, bytes: Vec<u8>) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("cjk_ink".to_owned(), egui::FontData::from_owned(bytes));
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "cjk_ink".to_owned());
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .push("cjk_ink".to_owned());
+    ctx.set_fonts(fonts);
+}
+
+/// 自动探测并加载系统中文字体（优先 Noto Serif CJK；网页端或无系统字体时自动使用内置子集中文字体）
 fn ensure_cjk_font(mut contexts: EguiContexts, mut ui_state: ResMut<DebugUiState>) {
     if ui_state.fonts_loaded {
         return;
@@ -56,44 +77,34 @@ fn ensure_cjk_font(mut contexts: EguiContexts, mut ui_state: ResMut<DebugUiState
 
     apply_ink_wash_theme(ctx);
 
-    let candidates = [
-        // Android 系统字体
-        "/system/fonts/NotoSerifCJK-Regular.ttc",
-        "/system/fonts/NotoSansCJK-Regular.ttc",
-        "/system/fonts/DroidSansFallback.ttf",
-        // Linux 系统字体
-        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-        // Windows 系统字体
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\simhei.ttf",
-        r"C:\Windows\Fonts\simsun.ttc",
-    ];
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "cjk_ink".to_owned(),
-                egui::FontData::from_owned(bytes),
-            );
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "cjk_ink".to_owned());
-            fonts
-                .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .push("cjk_ink".to_owned());
-            ctx.set_fonts(fonts);
-            info!(path, "已为 bevy_egui 加载中文字体");
-            return;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let candidates = [
+            // Android 系统字体
+            "/system/fonts/NotoSerifCJK-Regular.ttc",
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/DroidSansFallback.ttf",
+            // Linux 系统字体
+            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            // Windows 系统字体
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\simhei.ttf",
+            r"C:\Windows\Fonts\simsun.ttc",
+        ];
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                install_cjk_font(ctx, bytes);
+                info!(path, "已为 bevy_egui 加载系统中文字体");
+                return;
+            }
         }
     }
-    warn!("未找到系统中文字体，UI 中文可能显示为方块");
+
+    install_cjk_font(ctx, EMBEDDED_CJK_FONT.to_vec());
+    info!("已为 bevy_egui 加载内置水墨子集中文字体");
 }
 
 /// 水墨国风 egui 主题：宣纸底、浓墨字、朱砂印、泥金描边

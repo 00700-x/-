@@ -20,8 +20,15 @@ pub struct TouchControlsState {
 
 impl Default for TouchControlsState {
     fn default() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let default_enabled = web_sys::window()
+            .map(|w| w.navigator().max_touch_points() > 0)
+            .unwrap_or(false);
+        #[cfg(not(target_arch = "wasm32"))]
+        let default_enabled = cfg!(any(target_os = "android", target_os = "ios"));
+
         Self {
-            enabled: cfg!(any(target_os = "android", target_os = "ios")),
+            enabled: default_enabled,
             move_vec: Vec2::ZERO,
             attack_held: false,
             special_held: false,

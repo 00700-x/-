@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <title>《幽冥停摆》 · 水墨风动作肉鸽（网页版）</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #f2efe7;
+      color: #1f1d1b;
+      font-family: "Noto Serif SC", "Songti SC", "STSong", "PingFang SC", "Microsoft YaHei", serif;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #game-wrap {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      overflow: hidden;
+      background: #f2efe7;
+    }
+
+    #youming-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      touch-action: none;
+    }
+
+    #loading-mask {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 24px;
+      background: radial-gradient(circle at 50% 42%, #f7f4ec 0%, #ebe5d8 70%, #dcd4c4 100%);
+      transition: opacity 0.35s ease;
+    }
+
+    #loading-mask.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .seal {
+      width: 58px;
+      height: 58px;
+      border: 2px solid #b93228;
+      border-radius: 6px;
+      display: grid;
+      place-items: center;
+      color: #b93228;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      background: rgba(185, 50, 40, 0.06);
+      box-shadow: 0 4px 16px rgba(31, 29, 27, 0.08);
+    }
+
+    h1 {
+      font-size: 28px;
+      letter-spacing: 6px;
+      color: #1f1d1b;
+    }
+
+    .subtitle {
+      font-size: 13px;
+      color: #5b554e;
+      text-align: center;
+      max-width: 440px;
+      line-height: 1.6;
+    }
+
+    .progress-track {
+      width: min(280px, 72vw);
+      height: 6px;
+      border-radius: 999px;
+      border: 1px solid rgba(31, 29, 27, 0.25);
+      background: rgba(31, 29, 27, 0.08);
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      width: 40%;
+      height: 100%;
+      background: linear-gradient(90deg, #1f1d1b 0%, #b93228 100%);
+      border-radius: 999px;
+      animation: ink-flow 1.4s ease-in-out infinite;
+    }
+
+    #loading-status {
+      font-size: 12px;
+      color: #6b645c;
+    }
+
+    #loading-error {
+      display: none;
+      max-width: 480px;
+      padding: 10px 14px;
+      border: 1px solid #b93228;
+      border-radius: 4px;
+      background: rgba(185, 50, 40, 0.08);
+      color: #8f221a;
+      font-size: 12px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+
+    @keyframes ink-flow {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(260%); }
+    }
+  </style>
+</head>
+<body>
+  <div id="game-wrap">
+    <canvas id="youming-canvas" oncontextmenu="return false;"></canvas>
+  </div>
+
+  <div id="loading-mask">
+    <div class="seal">幽冥</div>
+    <h1>幽冥停摆</h1>
+    <p class="subtitle">
+      岁星轮回仪停摆，游方判官执笔再入九幽与天门。<br />
+      首次加载 WebAssembly 引擎需数秒，请稍候；手机端建议横屏游玩。
+    </p>
+    <div class="progress-track">
+      <div class="progress-bar"></div>
+    </div>
+    <div id="loading-status">正在研墨加载引擎与资源……</div>
+    <div id="loading-error"></div>
+  </div>
+
+  <script type="module">
+    import init from "./youming-tingbai.js";
+
+    const mask = document.getElementById("loading-mask");
+    const statusEl = document.getElementById("loading-status");
+    const errorEl = document.getElementById("loading-error");
+    const canvas = document.getElementById("youming-canvas");
+
+    const hideMask = () => {
+      if (!mask.classList.contains("hidden")) {
+        mask.classList.add("hidden");
+        setTimeout(() => mask.remove(), 400);
+      }
+    };
+
+    try {
+      statusEl.textContent = "正在初始化 WebGL2 画布与游戏核心……";
+      await init();
+      hideMask();
+      canvas.focus();
+    } catch (err) {
+      // winit 在 wasm 中通过抛出特殊控制流异常启动主循环，属于正常现象
+      const msg = String(err || "");
+      if (msg.includes("Using exceptions for control flow")) {
+        hideMask();
+        canvas.focus();
+      } else {
+        console.error("Failed to launch Youming Tingbai:", err);
+        statusEl.textContent = "启动失败";
+        errorEl.style.display = "block";
+        errorEl.textContent =
+          "浏览器未能初始化 WebGL2 / WebAssembly：" +
+          msg +
+          "。请确认使用较新版 Chrome / Edge / Safari 并开启硬件加速。";
+      }
+    }
+  </script>
+</body>
+</html>

@@ -2,12 +2,13 @@
 
 基于 **Rust + Bevy 0.15** 开发的水墨国风动作肉鸽游戏（Hades 1/2 架构灵感）。
 
-## 下载安装（Windows & Android）
+## 在线游玩与下载安装（Web / Windows / Android）
 
-| 平台 | 安装包直链（最新 Release） | v0.2.0 构建产物（Actions Artifacts） | 使用说明 |
+| 平台 | 直链入口（推荐） | 备用入口 / 构建页 | 使用说明 |
 | :--- | :--- | :--- | :--- |
-| **Windows (x64)** | [youming-tingbai-windows-x64.zip](https://github.com/00700-x/-/releases/latest/download/youming-tingbai-windows-x64.zip) | [v0.2.0 Windows 构建页](https://github.com/00700-x/-/actions/runs/51002056486)（下载 `youming-tingbai-windows-x64`） | 解压后双击 `youming-tingbai.exe` 运行 |
-| **Android (ARM64)** | [youming-tingbai.apk](https://github.com/00700-x/-/releases/latest/download/youming-tingbai.apk) | [v0.2.0 Android 构建页](https://github.com/00700-x/-/actions/runs/51002056486)（下载 `youming-tingbai-android-arm64`） | 允许安装未知来源应用后直接安装；内置虚拟摇杆与技能键 |
+| **网页版 (Web / WASM)** | [**点击直接网页游玩 (GitHub Pages)**](https://00700-x.github.io/-/) | [Pages 部署工作流](https://github.com/00700-x/-/actions/workflows/pages.yml) | 电脑与手机浏览器免安装直玩（需在仓库 Settings → Pages 启用 GitHub Actions）；进度自动保存在浏览器本地 |
+| **Windows (x64)** | [youming-tingbai-windows-x64.zip](https://github.com/00700-x/-/releases/latest/download/youming-tingbai-windows-x64.zip) | [全部 Releases](https://github.com/00700-x/-/releases) | 解压后双击 `youming-tingbai.exe` 运行 |
+| **Android (ARM64)** | [youming-tingbai.apk](https://github.com/00700-x/-/releases/latest/download/youming-tingbai.apk) | [全部 Releases](https://github.com/00700-x/-/releases) | 允许安装未知来源应用后直接安装；内置虚拟摇杆与全界面屏幕适配 |
 
 > 全部历史版本可在 [GitHub Releases](https://github.com/00700-x/-/releases) 查看；如需自行打包或了解 iOS 说明，见 [`docs/PACKAGING.md`](docs/PACKAGING.md)。
 
