@@ -37,7 +37,7 @@ pub fn generate_draft(
             let mut rarity = roll_rarity(def.tier, rng);
             let replaces_existing = if def.slot.is_core() {
                 loadout.core_in_slot(def.slot).map(|old| {
-                    rarity = rarity.max(old.rarity.upgrade());
+                    rarity = rarity.max(old.rarity.upgrade_capped_epic());
                     old.id.clone()
                 })
             } else {
@@ -53,7 +53,7 @@ pub fn generate_draft(
 }
 
 fn roll_rarity(tier: BoonTier, rng: &mut SeededRngSet) -> BoonRarity {
-    if matches!(tier, BoonTier::Duo | BoonTier::Legendary) {
+    if matches!(tier, BoonTier::Duo | BoonTier::Legendary | BoonTier::Infusion) {
         return BoonRarity::Heroic;
     }
     let roll: f32 = rng.boon.gen();

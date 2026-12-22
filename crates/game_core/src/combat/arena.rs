@@ -328,6 +328,16 @@ pub struct DamageLogEntry {
     pub steps: Vec<DamageTraceStep>,
 }
 
+/// 伤害计算所需的目标状态快照（所有乘区统一进入 5 阶段管线与 Trace）
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TargetDamageFlags {
+    pub armored: bool,
+    pub in_fire_cast: bool,
+    pub vulnerable: bool,
+    pub slowed: bool,
+    pub burning: bool,
+}
+
 pub struct CombatSandbox {
     pub state_stack: GameStateStack,
     pub facts: WorldFacts,
@@ -738,7 +748,7 @@ impl CombatSandbox {
                     ShopOffer {
                         id: "blind_boon",
                         name: "香火神敕盲盒",
-                        desc: "随机请来一道雷/火神敕（嵌套三选一）",
+                        desc: "随机请来一道本路线神敕（嵌套三选一）",
                         cost: 45,
                         sold: false,
                     },
@@ -867,13 +877,19 @@ impl CombatSandbox {
         }
         let id = offer.id;
         let cost = offer.cost;
+        if id == "blind_boon" {
+            // 先尝试打开本路线三选一；若池子已空则不扣费
+            self.open_boon_draft_for_route();
+            if !self.draft_pending {
+                return false;
+            }
+            self.coins -= cost;
+            self.shop_offers[idx].sold = true;
+            return true;
+        }
         self.coins -= cost;
         self.shop_offers[idx].sold = true;
         match id {
-            "blind_boon" => {
-                // 嵌套压栈：Shop -> BoonDraft -> Shop
-                self.open_boon_draft(None);
-            }
             "heal_tea" => {
                 self.player.hp = (self.player.hp + 45.0).min(self.player.max_hp);
             }
@@ -891,7 +907,7 @@ impl CombatSandbox {
         }
         self.npc_resolved = true;
         if take_boon {
-            self.open_boon_draft(None);
+            self.open_boon_draft_for_route();
         } else {
             self.player.hp = self.player.max_hp;
             self.coins += 40;
@@ -943,7 +959,36 @@ impl CombatSandbox {
         self.setup_current_room()
     }
 
+    /// 返回当前路线允许出现的神敕子集（A 线：雷/火 + duo；B 线：龙/木/土/月 + duo）
+    fn route_boon_pool(&self) -> Vec<BoonDef> {
+        let route = self.director.biome.route();
+        self.catalog
+            .iter()
+            .filter(|b| match route {
+                RouteId::Underworld => matches!(b.god.as_str(), "thunder" | "stove" | "duo"),
+                RouteId::HeavenGate => {
+                    matches!(b.god.as_str(), "dragon" | "wood" | "earth" | "moon" | "duo")
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn open_boon_draft_for_route(&mut self) {
+        self.draft_filter_god = Some("__route__".into());
+        let pool = self.route_boon_pool();
+        self.draft_options = generate_draft(&pool, &self.boons, &mut self.rng, 3);
+        self.draft_pending = !self.draft_options.is_empty();
+        if self.draft_pending {
+            self.state_stack.push_overlay(Overlay::BoonDraft);
+        }
+    }
+
     pub fn open_boon_draft(&mut self, god_filter: Option<&str>) {
+        if god_filter == Some("__route__") {
+            self.open_boon_draft_for_route();
+            return;
+        }
         self.draft_filter_god = god_filter.map(|s| s.to_string());
         let pool: Vec<BoonDef> = if let Some(god) = god_filter {
             self.catalog
@@ -955,8 +1000,10 @@ impl CombatSandbox {
             self.catalog.clone()
         };
         let opts = generate_draft(&pool, &self.boons, &mut self.rng, 3);
-        let final_opts = if opts.is_empty() {
-            generate_draft(&self.catalog, &self.boons, &mut self.rng, 3)
+        let final_opts = if opts.is_empty() && god_filter.is_some() {
+            // 同神池耗尽时回退到本路线神池，避免破坏 A/B 线神明隔离
+            let route_pool = self.route_boon_pool();
+            generate_draft(&route_pool, &self.boons, &mut self.rng, 3)
         } else {
             opts
         };
@@ -968,6 +1015,9 @@ impl CombatSandbox {
     }
 
     pub fn reroll_draft(&mut self) {
+        if !self.draft_pending || self.state_stack.top_overlay() != Some(Overlay::BoonDraft) {
+            return;
+        }
         if self.rerolls_left > 0 {
             self.rerolls_left -= 1;
             let filter = self.draft_filter_god.clone();
@@ -1071,9 +1121,54 @@ impl CombatSandbox {
         target_armored: bool,
         target_in_fire_cast: bool,
     ) -> f32 {
+        self.compute_damage_with_flags(
+            source_kind,
+            base,
+            trigger_depth,
+            TargetDamageFlags {
+                armored: target_armored,
+                in_fire_cast: target_in_fire_cast,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn compute_damage_for_enemy(
+        &mut self,
+        enemy_id: u32,
+        source_kind: SourceKind,
+        base: f32,
+        trigger_depth: u8,
+        in_fire_override: Option<bool>,
+    ) -> f32 {
+        let flags = if let Some(e) = self.enemies.iter().find(|e| e.id == enemy_id) {
+            let in_fire = in_fire_override.unwrap_or_else(|| self.is_in_fire_cast(e.pos, e.radius));
+            TargetDamageFlags {
+                armored: e.armor.as_ref().is_some_and(|a| a.is_active()),
+                in_fire_cast: in_fire,
+                vulnerable: e.vulnerable_timer > 0.0,
+                slowed: e.slow_timer > 0.0,
+                burning: e.karma_fire_stacks > 0,
+            }
+        } else {
+            TargetDamageFlags {
+                in_fire_cast: in_fire_override.unwrap_or(false),
+                ..Default::default()
+            }
+        };
+        self.compute_damage_with_flags(source_kind, base, trigger_depth, flags)
+    }
+
+    pub fn compute_damage_with_flags(
+        &mut self,
+        source_kind: SourceKind,
+        base: f32,
+        trigger_depth: u8,
+        target: TargetDamageFlags,
+    ) -> f32 {
         let mut ctx = DamageContext::new(source_kind, base, trigger_depth);
-        ctx.target_armored = target_armored;
-        ctx.target_in_cast = target_in_fire_cast;
+        ctx.target_armored = target.armored;
+        ctx.target_in_cast = target.in_fire_cast;
 
         // 金系共鸣：前置为金属 ≥ 3，核心槽换神后若金属回落则自动失效
         if self.boon_effect_active("thunder_infusion") {
@@ -1116,30 +1211,64 @@ impl CombatSandbox {
                 mods.push(DamageModifier::additive_pct("earth_tremor", 0.35 * r.multiplier()));
             }
         }
+        // 地火熔岩（M-08 修正）：仅特技与镇山大印对业火灼烧目标生效，完整进入管线与 Trace
+        if matches!(source_kind, SourceKind::Special | SourceKind::Hex)
+            && target.burning
+            && self.boons.has_boon("duo_earth_fire_magma")
+        {
+            mods.push(DamageModifier::additive_pct("duo_earth_fire_magma_add", 0.45));
+            mods.push(DamageModifier::mult("duo_earth_fire_magma_mult", 1.25));
+        }
         // 四象太阴圆满：前置为金 / 火 / 水 / 木 各 ≥ 1，同样逐次复核
         if self.boon_effect_active("infusion_five_elements") {
             mods.push(DamageModifier::mult("infusion_five_elements", 1.35));
         }
-        if target_armored {
+        if target.slowed {
+            if let Some(r) = self.boons.rarity_of("dragon_wall_slam") {
+                mods.push(DamageModifier::mult(
+                    "dragon_wall_slam",
+                    1.0 + 0.22 * r.multiplier(),
+                ));
+            }
+            if self.boons.has_boon("duo_earth_water_mud") {
+                mods.push(DamageModifier::mult("duo_earth_water_mud", 1.30));
+            }
+        }
+        if target.armored {
             if let Some(r) = self.boons.rarity_of("thunder_crack_armor") {
                 mods.push(DamageModifier::additive_pct("thunder_crack_armor", 0.35 * r.multiplier()));
             }
-            if matches!(source_kind, SourceKind::Special) && self.boons.has_boon("thunder_special") {
-                mods.push(DamageModifier::mult("thunder_special_crack", 1.50));
-            }
-            if matches!(source_kind, SourceKind::Special) && self.boons.has_boon("earth_special") {
-                mods.push(DamageModifier::mult("earth_special_crack", 1.40));
+            if matches!(source_kind, SourceKind::Special) {
+                if let Some(r) = self.boons.rarity_of("thunder_special") {
+                    mods.push(DamageModifier::mult(
+                        "thunder_special_crack",
+                        1.0 + 0.50 * r.multiplier(),
+                    ));
+                }
+                if let Some(r) = self.boons.rarity_of("earth_special") {
+                    mods.push(DamageModifier::mult(
+                        "earth_special_crack",
+                        1.0 + 0.40 * r.multiplier(),
+                    ));
+                }
             }
             if matches!(source_kind, SourceKind::Hex) && self.hex_tree.seal_armor_mult() > 1.0 {
                 mods.push(DamageModifier::mult("hex_armor_shred", self.hex_tree.seal_armor_mult()));
             }
         }
-        if target_in_fire_cast {
-            mods.push(DamageModifier::final_mult("stove_cast_shred", 1.25));
+        if target.in_fire_cast {
+            let shred = self
+                .boons
+                .rarity_of("stove_cast")
+                .map_or(1.25, |r| 1.0 + 0.25 * r.multiplier());
+            mods.push(DamageModifier::final_mult("stove_cast_shred", shred));
+        }
+        if target.vulnerable {
+            mods.push(DamageModifier::final_mult("vulnerable", 1.30));
         }
         if let Some(r) = self.boons.rarity_of("moon_crit") {
             let chance = (0.25 * r.multiplier()).min(0.70);
-            if self.rng.enemy.gen::<f32>() < chance {
+            if self.rng.crit.gen::<f32>() < chance {
                 ctx.is_crit = true;
                 mods.push(DamageModifier::final_mult("moon_crit", 1.70));
             }
@@ -1147,7 +1276,7 @@ impl CombatSandbox {
 
         let total = resolve_damage(&mut ctx, &mods);
 
-        if self.damage_logs.len() >= 18 {
+        if self.damage_logs.len() >= 32 {
             self.damage_logs.pop_front();
         }
         self.damage_logs.push_back(DamageLogEntry {
@@ -1329,8 +1458,42 @@ impl CombatSandbox {
             self.facts.inc_counter("death_count", 1);
             self.meta_settings.record_death();
             if self.current_room.kind == RoomKind::Boss {
-                self.facts.set_flag("killed_by_boss_wuchang");
-                self.settlement_reason = "被黑白无常打回还魂汤池（孟婆备好了薄荷茶）".into();
+                let (flag, reason) = match self.director.biome {
+                    BiomeId::GhostMarket => (
+                        "killed_by_boss_wuchang",
+                        "被黑白无常打回还魂汤池（孟婆备好了薄荷茶）",
+                    ),
+                    BiomeId::BloodRiver => (
+                        "killed_by_boss_hebo",
+                        "沉入奈何血河，被河伯化身拍回还魂汤池",
+                    ),
+                    BiomeId::WrongfulCity => (
+                        "killed_by_boss_zhongkui",
+                        "未能通过钟馗试炼，魂魄拽回还魂汤池",
+                    ),
+                    BiomeId::SenluoPalace => (
+                        "killed_by_boss_yanluo",
+                        "败于阎罗天子驾前，重归忘川汤池",
+                    ),
+                    BiomeId::PaperVillage => (
+                        "killed_by_boss_paper_bride",
+                        "折戟纸扎荒村，被纸嫁娘送回还魂汤池",
+                    ),
+                    BiomeId::ShuRoad => (
+                        "killed_by_boss_mist_crane",
+                        "迷失雾锁蜀道，被云雾仙鹤击落汤池",
+                    ),
+                    BiomeId::RuinedYaochi => (
+                        "killed_by_boss_fallen_immortal",
+                        "败于破败瑶池堕仙剑下，魂归还魂汤池",
+                    ),
+                    BiomeId::SouthGate => (
+                        "killed_by_boss_heaven_marshal",
+                        "力竭于南天门外，被镇守巨灵打回汤池",
+                    ),
+                };
+                self.facts.set_flag(flag);
+                self.settlement_reason = reason.into();
             } else {
                 self.settlement_reason = "魂魄经引魂灯拽回忘川茶肆 · 还魂汤池".into();
             }
@@ -1349,15 +1512,15 @@ impl CombatSandbox {
         self.hitstop_frames = self.hitstop_frames.max(8);
         events.push(CombatEvent::HexCast { pos: center, radius });
 
-        let targets: Vec<(u32, Vec2, bool, bool)> = self
+        let targets: Vec<(u32, Vec2)> = self
             .enemies
             .iter()
             .filter(|e| e.pos.distance(center) <= radius + e.radius)
-            .map(|e| (e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active()), self.is_in_fire_cast(e.pos, e.radius)))
+            .map(|e| (e.id, e.pos))
             .collect();
 
-        for (id, pos, armored, in_fire) in targets {
-            let dmg = self.compute_damage(SourceKind::Hex, base_dmg, 0, armored, in_fire);
+        for (id, pos) in targets {
+            let dmg = self.compute_damage_for_enemy(id, SourceKind::Hex, base_dmg, 0, None);
             let dir = (pos - center).normalize_or_zero();
             self.deal_damage_to_enemy(id, dmg, dir * 420.0, true, HitElement::CinnabarSeal, 0, events);
         }
@@ -1536,36 +1699,43 @@ impl CombatSandbox {
     }
 
     fn tick_sprint_procs(&mut self, events: &mut Vec<CombatEvent>) {
-        if self.boons.has_boon("stove_sprint") && self.player.fire_trail_timer <= 0.0 {
-            self.player.fire_trail_timer = 0.14;
-            self.fire_patches.push(FirePatch {
-                pos: self.player.pos,
-                radius: 36.0,
-                remaining: 2.2,
-                tick_timer: 0.12,
-            });
+        if let Some(r) = self.boons.rarity_of("stove_sprint") {
+            if self.player.fire_trail_timer <= 0.0 {
+                self.player.fire_trail_timer = 0.14;
+                self.fire_patches.push(FirePatch {
+                    pos: self.player.pos,
+                    radius: 36.0,
+                    remaining: 2.2 * r.multiplier().min(1.6),
+                    tick_timer: 0.12,
+                });
+            }
         }
 
-        let has_thunder_sprint = self.boons.has_boon("thunder_sprint");
+        let thunder_sprint_rarity = self.boons.rarity_of("thunder_sprint");
         let has_duo_scorched = self.boons.has_boon("duo_scorched_thunder");
-        if !has_thunder_sprint && !has_duo_scorched {
+        if thunder_sprint_rarity.is_none() && !has_duo_scorched {
             return;
         }
 
-        let hits: Vec<(u32, Vec2, bool, u32)> = self
+        let hits: Vec<(u32, Vec2, u32)> = self
             .enemies
             .iter()
             .filter(|e| e.sprint_proc_cd <= 0.0 && e.pos.distance(self.player.pos) <= 78.0 + e.radius)
-            .map(|e| (e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active()), e.karma_fire_stacks))
+            .map(|e| (e.id, e.pos, e.karma_fire_stacks))
             .collect();
 
-        for (id, pos, armored, fire_stacks) in hits {
+        for (id, pos, fire_stacks) in hits {
             if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
                 e.sprint_proc_cd = 0.55;
             }
-            if has_thunder_sprint {
-                let in_fire = self.is_in_fire_cast(pos, 18.0);
-                let dmg = self.compute_damage(SourceKind::Sprint, 18.0, 1, armored, in_fire);
+            if let Some(r) = thunder_sprint_rarity {
+                let dmg = self.compute_damage_for_enemy(
+                    id,
+                    SourceKind::Sprint,
+                    18.0 * r.multiplier(),
+                    1,
+                    None,
+                );
                 events.push(CombatEvent::LightningArc {
                     from: pos + Vec2::new(0.0, 80.0),
                     to: pos,
@@ -1696,11 +1866,14 @@ impl CombatSandbox {
         let range = spec.range;
         let min_dot = spec.min_dot;
         let base_dmg = spec.base_damage;
-        let kb_mul = if self.boons.has_boon("dragon_wall_slam") { 1.45 } else { 1.0 };
+        let kb_mul = self
+            .boons
+            .rarity_of("dragon_wall_slam")
+            .map_or(1.0, |r| 1.0 + 0.45 * r.multiplier());
         let knockback = spec.knockback * kb_mul;
         let heavy = spec.heavy;
 
-        let hits: Vec<(u32, Vec2, Vec2, bool, bool, bool, u32)> = self
+        let hits: Vec<(u32, Vec2, Vec2, bool, u32)> = self
             .enemies
             .iter()
             .filter_map(|e| {
@@ -1716,22 +1889,20 @@ impl CombatSandbox {
                 if min_dot > -0.99 && act.dir.dot(dir) < min_dot {
                     return None;
                 }
-                let armored = e.armor.as_ref().is_some_and(|a| a.is_active());
-                let in_fire = self.is_in_fire_cast(e.pos, e.radius);
                 let has_ink = e.ink_mark_timer > 0.0
                     || self.ink_puddles.iter().any(|p| e.pos.distance(p.pos) <= p.radius + e.radius);
-                Some((e.id, e.pos, dir, armored, in_fire, has_ink, e.karma_fire_stacks))
+                Some((e.id, e.pos, dir, has_ink, e.karma_fire_stacks))
             })
             .collect();
 
         let mut hit_any = false;
         let mut broke_any = false;
 
-        for (id, pos, dir, armored, in_fire, has_ink, fire_stacks) in hits {
+        for (id, pos, dir, has_ink, fire_stacks) in hits {
             act.hit_ids.insert(id);
             hit_any = true;
 
-            let dmg = self.compute_damage(source_kind, base_dmg, 0, armored, in_fire);
+            let dmg = self.compute_damage_for_enemy(id, source_kind, base_dmg, 0, None);
             let element = match act.kind {
                 ActionKind::OmegaAttack | ActionKind::OmegaSpecial => HitElement::CinnabarSeal,
                 _ => HitElement::Ink,
@@ -1750,7 +1921,6 @@ impl CombatSandbox {
             if act.kind == ActionKind::Special {
                 match w.special_effect() {
                     SpecialTraitEffect::InkSplash(splash_base) if has_ink => {
-                        let splash_dmg = self.compute_damage(SourceKind::Proc, splash_base, 1, armored, in_fire);
                         let splash_ids: Vec<(u32, Vec2)> = self
                             .enemies
                             .iter()
@@ -1758,6 +1928,8 @@ impl CombatSandbox {
                             .map(|e| (e.id, e.pos))
                             .collect();
                         for (sid, spos) in splash_ids {
+                            let splash_dmg =
+                                self.compute_damage_for_enemy(sid, SourceKind::Proc, splash_base, 1, None);
                             let sdir = (spos - pos).normalize_or_zero();
                             self.deal_damage_to_enemy(sid, splash_dmg, sdir * 60.0, false, HitElement::Ink, 1, events);
                         }
@@ -1781,9 +1953,11 @@ impl CombatSandbox {
                 if self.boons.has_boon("thunder_attack") {
                     self.trigger_chain_lightning(id, pos, 1, events);
                 }
-                if self.boons.has_boon("stove_attack") {
+                if let Some(r) = self.boons.rarity_of("stove_attack") {
+                    let add_stacks = if r >= BoonRarity::Epic { 2 } else { 1 };
+                    let cap = if r >= BoonRarity::Rare { 10 } else { 8 };
                     if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
-                        e.karma_fire_stacks = (e.karma_fire_stacks + 1).min(8);
+                        e.karma_fire_stacks = (e.karma_fire_stacks + add_stacks).min(cap);
                         if e.karma_fire_tick <= 0.0 {
                             e.karma_fire_tick = 0.5;
                         }
@@ -1822,6 +1996,11 @@ impl CombatSandbox {
             return;
         }
         let max_bounces = if self.boons.has_boon("legendary_nine_heavens") { 6 } else { 3 };
+        let bolt_base = 14.0
+            * self
+                .boons
+                .rarity_of("thunder_attack")
+                .map_or(1.0, |r| r.multiplier());
         let mut visited = HashSet::new();
         visited.insert(origin_id);
         let mut curr_pos = origin_pos;
@@ -1831,17 +2010,16 @@ impl CombatSandbox {
                 .enemies
                 .iter()
                 .filter(|e| !visited.contains(&e.id) && e.hp > 0.0)
-                .map(|e| (e.id, e.pos, e.pos.distance(curr_pos), e.armor.as_ref().is_some_and(|a| a.is_active())))
-                .filter(|(_, _, d, _)| *d <= 190.0)
+                .map(|e| (e.id, e.pos, e.pos.distance(curr_pos)))
+                .filter(|(_, _, d)| *d <= 190.0)
                 .min_by(|a, b| a.2.total_cmp(&b.2));
 
-            let Some((nid, npos, _, armored)) = next else {
+            let Some((nid, npos, _)) = next else {
                 break;
             };
             visited.insert(nid);
             events.push(CombatEvent::LightningArc { from: curr_pos, to: npos });
-            let in_fire = self.is_in_fire_cast(npos, 18.0);
-            let dmg = self.compute_damage(SourceKind::Proc, 14.0, trigger_depth, armored, in_fire);
+            let dmg = self.compute_damage_for_enemy(nid, SourceKind::Proc, bolt_base, trigger_depth, None);
             if let Some(e) = self.enemies.iter_mut().find(|e| e.id == nid) {
                 e.shock_timer = 4.0;
             }
@@ -1873,23 +2051,26 @@ impl CombatSandbox {
         }
 
         let blast_radius = 125.0;
-        let bonus = self
+        let ember_bonus = self
             .boons
             .rarity_of("stove_ember_cap")
             .map_or(1.0, |r| 1.0 + 0.35 * r.multiplier());
-        let base_blast = (stacks as f32 * 18.0) * bonus;
+        let special_bonus = self
+            .boons
+            .rarity_of("stove_special")
+            .map_or(1.0, |r| r.multiplier());
+        let base_blast = (stacks as f32 * 18.0) * ember_bonus * special_bonus;
         events.push(CombatEvent::FireDetonate { pos: center, radius: blast_radius });
 
-        let victims: Vec<(u32, Vec2, bool)> = self
+        let victims: Vec<(u32, Vec2)> = self
             .enemies
             .iter()
             .filter(|e| e.pos.distance(center) <= blast_radius + e.radius)
-            .map(|e| (e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active())))
+            .map(|e| (e.id, e.pos))
             .collect();
 
-        for (vid, vpos, armored) in victims {
-            let in_fire = self.is_in_fire_cast(vpos, 18.0);
-            let dmg = self.compute_damage(SourceKind::Proc, base_blast, trigger_depth, armored, in_fire);
+        for (vid, vpos) in victims {
+            let dmg = self.compute_damage_for_enemy(vid, SourceKind::Proc, base_blast, trigger_depth, None);
             let dir = (vpos - center).normalize_or_zero();
             self.deal_damage_to_enemy(vid, dmg, dir * 180.0, true, HitElement::Fire, trigger_depth, events);
             if stun_nearby {
@@ -1917,24 +2098,8 @@ impl CombatSandbox {
         let mut boss_broke_kind: Option<EnemyKind> = None;
 
         if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == id) {
-            let mut final_damage = damage;
-            if enemy.vulnerable_timer > 0.0 {
-                final_damage *= 1.30;
-            }
-            if enemy.slow_timer > 0.0 && self.boons.has_boon("dragon_wall_slam") {
-                final_damage *= 1.22;
-            }
-            if enemy.slow_timer > 0.0 && self.boons.has_boon("duo_earth_water_mud") {
-                final_damage *= 1.30;
-            }
-            if heavy
-                && enemy.karma_fire_stacks > 0
-                && self.boons.has_boon("duo_earth_fire_magma")
-            {
-                final_damage *= 1.45 * 1.25;
-            }
             enemy.flash_timer = 0.10;
-            let (hp_dmg, was_armored, just_broke) = apply_damage(enemy, final_damage, knockback, heavy);
+            let (hp_dmg, was_armored, just_broke) = apply_damage(enemy, damage, knockback, heavy);
             broke = just_broke;
             break_pos = enemy.pos;
             if broke && enemy.kind.is_boss() {
@@ -1950,7 +2115,7 @@ impl CombatSandbox {
                 enemy_id: enemy.id,
                 pos: enemy.pos,
                 dir: knockback.normalize_or_zero(),
-                damage: final_damage,
+                damage,
                 armored: was_armored,
                 heavy: heavy || broke || hp_dmg > 45.0,
                 element_tag: element,
@@ -1958,7 +2123,11 @@ impl CombatSandbox {
         }
 
         if shock_restore {
-            self.restore_magick(22.0);
+            let mul = self
+                .boons
+                .rarity_of("thunder_regen")
+                .map_or(1.0, |r| r.multiplier());
+            self.restore_magick(22.0 * mul);
         }
 
         // 黑白无常合击支援：击破一人护甲时，另一人立刻发动合击！
@@ -1997,15 +2166,15 @@ impl CombatSandbox {
             && self.boons.has_boon("legendary_nine_heavens")
             && trigger_depth < DamageContext::MAX_TRIGGER_DEPTH
         {
-            let others: Vec<(u32, Vec2, bool)> = self
+            let others: Vec<(u32, Vec2)> = self
                 .enemies
                 .iter()
                 .filter(|e| e.id != id && e.hp > 0.0)
-                .map(|e| (e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active())))
+                .map(|e| (e.id, e.pos))
                 .collect();
-            for (oid, opos, oarmored) in others {
+            for (oid, opos) in others {
                 events.push(CombatEvent::LightningArc { from: break_pos, to: opos });
-                let dmg = self.compute_damage(SourceKind::Proc, 36.0, trigger_depth + 1, oarmored, false);
+                let dmg = self.compute_damage_for_enemy(oid, SourceKind::Proc, 36.0, trigger_depth + 1, Some(false));
                 self.deal_damage_to_enemy(oid, dmg, Vec2::ZERO, false, HitElement::Thunder, trigger_depth + 1, events);
             }
         }
@@ -2029,14 +2198,18 @@ impl CombatSandbox {
                 fp.tick_timer = 0.45;
                 for e in &self.enemies {
                     if e.pos.distance(fp.pos) <= fp.radius + e.radius {
-                        ticks.push((e.id, e.pos, e.armor.as_ref().is_some_and(|a| a.is_active())));
+                        ticks.push(e.id);
                     }
                 }
             }
         }
-        for (id, pos, armored) in ticks {
-            let in_fire = self.is_in_fire_cast(pos, 18.0);
-            let dmg = self.compute_damage(SourceKind::Sprint, 10.0, 1, armored, in_fire);
+        let trail_base = 10.0
+            * self
+                .boons
+                .rarity_of("stove_sprint")
+                .map_or(1.0, |r| r.multiplier());
+        for id in ticks {
+            let dmg = self.compute_damage_for_enemy(id, SourceKind::Sprint, trail_base, 1, None);
             if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
                 e.karma_fire_stacks = (e.karma_fire_stacks + 1).min(8);
                 if e.karma_fire_tick <= 0.0 {
@@ -2070,12 +2243,11 @@ impl CombatSandbox {
                 if e.pos.distance(zone.pos) <= zone.radius + e.radius {
                     // 木阵「荆棘缠魂」：束缚更久（0.55s vs 普通 0.25s）
                     e.slow_timer = if zone.is_wood { 0.55 } else { 0.25 };
-                    let armored = e.armor.as_ref().is_some_and(|a| a.is_active());
                     if do_tick {
-                        zone_ticks.push((e.id, e.pos, armored, zone.is_fire, zone.is_thunder));
+                        zone_ticks.push((e.id, zone.is_fire, zone.is_thunder));
                     }
                     if do_bolt {
-                        duo_bolts.push((e.id, e.pos, armored));
+                        duo_bolts.push((e.id, e.pos));
                     }
                 }
             }
@@ -2107,9 +2279,24 @@ impl CombatSandbox {
             }
         }
 
-        for (id, _pos, armored, is_fire, is_thunder) in zone_ticks {
-            let base = if is_fire || is_thunder { 12.0 } else { 8.0 };
-            let dmg = self.compute_damage(SourceKind::Cast, base, 0, armored, is_fire);
+        let thunder_cast_mul = self
+            .boons
+            .rarity_of("thunder_cast")
+            .map_or(1.0, |r| r.multiplier());
+        let stove_cast_mul = self
+            .boons
+            .rarity_of("stove_cast")
+            .map_or(1.0, |r| r.multiplier());
+
+        for (id, is_fire, is_thunder) in zone_ticks {
+            let base = if is_thunder {
+                12.0 * thunder_cast_mul
+            } else if is_fire {
+                12.0 * stove_cast_mul
+            } else {
+                8.0
+            };
+            let dmg = self.compute_damage_for_enemy(id, SourceKind::Cast, base, 0, Some(is_fire));
             let el = if is_thunder {
                 HitElement::Thunder
             } else if is_fire {
@@ -2131,9 +2318,9 @@ impl CombatSandbox {
             self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, el, 0, events);
         }
 
-        for (id, pos, armored) in duo_bolts {
+        for (id, pos) in duo_bolts {
             events.push(CombatEvent::LightningArc { from: pos + Vec2::new(0.0, 95.0), to: pos });
-            let dmg = self.compute_damage(SourceKind::Proc, 22.0, 1, armored, true);
+            let dmg = self.compute_damage_for_enemy(id, SourceKind::Proc, 22.0, 1, Some(true));
             if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
                 e.shock_timer = 4.0;
             }
@@ -2458,14 +2645,13 @@ impl CombatSandbox {
             .boons
             .rarity_of("stove_ember_cap")
             .map_or(1.0, |r| 1.0 + 0.35 * r.multiplier());
-        for (id, pos, stacks, armored) in fire_dots {
-            let in_fire = self.is_in_fire_cast(pos, 18.0);
-            let dmg = self.compute_damage(
+        for (id, _pos, stacks, _armored) in fire_dots {
+            let dmg = self.compute_damage_for_enemy(
+                id,
                 SourceKind::Proc,
                 (stacks as f32 * 5.0) * fire_bonus,
                 1,
-                armored,
-                in_fire,
+                None,
             );
             self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, HitElement::Fire, 1, events);
         }
@@ -2480,8 +2666,8 @@ impl CombatSandbox {
 
             let hit_wall = p.pos.x.abs() > ARENA_HALF_W || p.pos.y.abs() > ARENA_HALF_H;
             let hit_obs = self.current_room.obstacles.iter().any(|o| {
-                (p.pos.x - o.center.x).abs() <= o.half_size.x + p.radius * 0.5
-                    && (p.pos.y - o.center.y).abs() <= o.half_size.y + p.radius * 0.5
+                (p.pos.x - o.center.x).abs() <= o.half_size.x + p.radius
+                    && (p.pos.y - o.center.y).abs() <= o.half_size.y + p.radius
             });
             let hit_player = p.pos.distance(self.player.pos) <= p.radius + self.player.radius;
 
@@ -2511,8 +2697,10 @@ impl CombatSandbox {
                 let e = self.enemies.swap_remove(i);
                 self.kills += 1;
                 self.coins += if e.kind.is_boss() { 80 } else { 8 };
-                if e.shock_timer > 0.0 && self.boons.has_boon("thunder_regen") {
-                    self.restore_magick(18.0);
+                if e.shock_timer > 0.0 {
+                    if let Some(r) = self.boons.rarity_of("thunder_regen") {
+                        self.restore_magick(18.0 * r.multiplier());
+                    }
                 }
                 events.push(CombatEvent::EnemyKilled {
                     enemy_id: e.id,
@@ -2989,5 +3177,110 @@ mod tests {
                 "{biome:?} 应沿用 A 线杂兵"
             );
         }
+    }
+
+    #[test]
+    fn shop_blind_boon_follows_current_route_pool() {
+        let mut s = CombatSandbox::new(77);
+        s.start_run_on_route(RouteId::HeavenGate);
+        let _ = s.jump_to_biome(BiomeId::PaperVillage, RoomKind::Shop);
+        s.coins = 100;
+        assert!(s.buy_shop_offer(0));
+        assert!(s.draft_pending);
+        assert!(
+            s.draft_options
+                .iter()
+                .all(|opt| !matches!(opt.boon.god.as_str(), "thunder" | "stove")),
+            "B 线商店盲盒不应出现雷/火神敕"
+        );
+    }
+
+    #[test]
+    fn core_slot_replacement_caps_upgrade_at_epic() {
+        let mut s = CombatSandbox::new(19);
+        s.start_new_run();
+        assert!(s.grant_boon_by_id("thunder_attack", BoonRarity::Epic));
+        assert!(s.grant_boon_by_id("stove_attack", BoonRarity::Common));
+        assert_eq!(
+            s.boons.rarity_of("stove_attack"),
+            Some(BoonRarity::Epic),
+            "极品核心槽换神应止步极品，不应自动升至绝品"
+        );
+    }
+
+    #[test]
+    fn deal_damage_to_enemy_matches_compute_damage_trace() {
+        let mut s = CombatSandbox::new(31);
+        s.start_new_run();
+        let _ = s.jump_to_biome(BiomeId::GhostMarket, RoomKind::Combat);
+        assert!(s.grant_boon_by_id("duo_earth_water_mud", BoonRarity::Heroic));
+        assert!(s.grant_boon_by_id("duo_earth_fire_magma", BoonRarity::Heroic));
+
+        let id = s.enemies[0].id;
+        s.enemies[0].vulnerable_timer = 2.0;
+        s.enemies[0].slow_timer = 2.0;
+        s.enemies[0].karma_fire_stacks = 3;
+
+        // 普攻不应触发地火熔岩（仅特技与镇山大印生效）
+        let primary_dmg = s.compute_damage_for_enemy(id, SourceKind::Primary, 100.0, 0, Some(false));
+        let primary_trace = s.damage_logs.back().unwrap().total;
+        assert!((primary_dmg - primary_trace).abs() < 0.01);
+        assert!(
+            !s.damage_logs
+                .back()
+                .unwrap()
+                .steps
+                .iter()
+                .any(|st| st.label.contains("duo_earth_fire_magma"))
+        );
+
+        // 特技对业火+减速+易伤目标结算：Event.damage 必须严格等于 Trace total
+        let special_dmg = s.compute_damage_for_enemy(id, SourceKind::Special, 100.0, 0, Some(false));
+        let trace_total = s.damage_logs.back().unwrap().total;
+        let mut evs = Vec::new();
+        s.deal_damage_to_enemy(id, special_dmg, Vec2::ZERO, true, HitElement::Fire, 0, &mut evs);
+        let hit_dmg = evs
+            .iter()
+            .find_map(|e| match e {
+                CombatEvent::EnemyHit { damage, .. } => Some(*damage),
+                _ => None,
+            })
+            .expect("应产生 EnemyHit 事件");
+        assert!((hit_dmg - trace_total).abs() < 0.01);
+        assert!(hit_dmg > primary_dmg);
+    }
+
+    #[test]
+    fn killed_by_boss_flag_matches_biome() {
+        let cases = [
+            (BiomeId::GhostMarket, "killed_by_boss_wuchang"),
+            (BiomeId::BloodRiver, "killed_by_boss_hebo"),
+            (BiomeId::PaperVillage, "killed_by_boss_paper_bride"),
+            (BiomeId::SouthGate, "killed_by_boss_heaven_marshal"),
+        ];
+        for (biome, expected_flag) in cases {
+            let mut s = CombatSandbox::new(55);
+            s.start_new_run();
+            let _ = s.jump_to_biome(biome, RoomKind::Boss);
+            s.finish_run(false);
+            assert!(
+                s.facts.has_flag(expected_flag),
+                "{biome:?} Boss 战败应记录 {expected_flag}"
+            );
+            if biome != BiomeId::GhostMarket {
+                assert!(!s.facts.has_flag("killed_by_boss_wuchang"));
+            }
+        }
+    }
+
+    #[test]
+    fn reroll_draft_ignores_when_not_in_boon_draft_overlay() {
+        let mut s = CombatSandbox::new(88);
+        s.start_new_run();
+        s.open_hex_tree();
+        let before = s.rerolls_left;
+        s.reroll_draft();
+        assert_eq!(s.rerolls_left, before);
+        assert_eq!(s.state_stack.top_overlay(), Some(Overlay::HexTree));
     }
 }
