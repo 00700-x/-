@@ -9,42 +9,64 @@ pub enum ActionInput {
     Dash,
     OmegaAttack,
     OmegaSpecial,
+    Hex,
 }
 
-/// 预输入缓冲（100~150ms，60Hz 下约 8~9 帧）
+impl ActionInput {
+    /// 同帧或双槽并存时的消费优先级（闪避与大印最高）
+    pub fn priority(self) -> u8 {
+        match self {
+            ActionInput::Dash => 6,
+            ActionInput::Hex => 5,
+            ActionInput::OmegaAttack | ActionInput::OmegaSpecial => 4,
+            ActionInput::Cast => 3,
+            ActionInput::Special => 2,
+            ActionInput::Attack => 1,
+        }
+    }
+}
+
+/// 预输入缓冲（100~150ms，60Hz 下约 8 帧；双槽保底，避免高密度连按吞输入）
 #[derive(Debug, Clone, Default)]
 pub struct InputBuffer {
-    pub pending: Option<(ActionInput, u8)>,
+    pub slots: Vec<(ActionInput, u8)>,
 }
 
 impl InputBuffer {
     pub const DEFAULT_FRAMES: u8 = 8; // 8 / 60s ≈ 133ms
+    pub const MAX_SLOTS: usize = 2;
 
     pub fn push(&mut self, input: ActionInput, frames: u8) {
-        self.pending = Some((input, frames));
+        if let Some(existing) = self.slots.iter_mut().find(|(i, _)| *i == input) {
+            existing.1 = existing.1.max(frames);
+            return;
+        }
+        if self.slots.len() >= Self::MAX_SLOTS {
+            self.slots.remove(0);
+        }
+        self.slots.push((input, frames));
     }
 
     pub fn tick(&mut self) {
-        if let Some((_, left)) = &mut self.pending {
+        for (_, left) in &mut self.slots {
             *left = left.saturating_sub(1);
-            if *left == 0 {
-                self.pending = None;
-            }
         }
+        self.slots.retain(|(_, left)| *left > 0);
     }
 
-    /// 仅当当前动作进入可取消窗口时，才消费缓冲输入
-    pub fn consume_if_allowed<F: FnOnce(ActionInput) -> bool>(
+    /// 仅当当前动作进入可取消窗口时，才消费缓冲输入（优先消费更高优先级的可执行输入）
+    pub fn consume_if_allowed<F: FnMut(ActionInput) -> bool>(
         &mut self,
-        can_cancel: F,
+        mut can_cancel: F,
     ) -> Option<ActionInput> {
-        let (input, _) = self.pending?;
-        if can_cancel(input) {
-            self.pending = None;
-            Some(input)
-        } else {
-            None
-        }
+        let best_idx = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, (input, _))| can_cancel(*input))
+            .max_by_key(|(_, (input, _))| input.priority())
+            .map(|(idx, _)| idx)?;
+        Some(self.slots.remove(best_idx).0)
     }
 }
 
@@ -59,6 +81,7 @@ pub enum ActionKind {
     Dash,
     OmegaAttack,
     OmegaSpecial,
+    Hex,
 }
 
 /// 动作阶段
@@ -168,6 +191,14 @@ impl ActionFrameData {
                 combo_cancel_from: 22,
                 iframe_range: None,
             },
+            ActionKind::Hex => Self {
+                startup: 6,
+                active: 4,
+                recovery: 14,
+                dash_cancel_from: 10,
+                combo_cancel_from: 16,
+                iframe_range: Some((0, 10)),
+            },
         }
     }
 }
@@ -177,6 +208,7 @@ pub fn can_cancel(current: ActionKind, frame: u16, next: ActionInput) -> bool {
     let data = ActionFrameData::for_kind(current);
     match next {
         ActionInput::Dash => frame >= data.dash_cancel_from,
+        ActionInput::Hex => current != ActionKind::Hex && frame >= data.dash_cancel_from,
         ActionInput::Attack | ActionInput::Special | ActionInput::Cast => {
             frame >= data.combo_cancel_from
         }
@@ -190,5 +222,24 @@ pub fn next_combo_attack(combo_step: u8) -> (ActionKind, u8) {
         0 => (ActionKind::Attack1, 1),
         1 => (ActionKind::Attack2, 2),
         _ => (ActionKind::Attack3, 0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_buffer_keeps_two_pending_inputs_and_prefers_higher_priority() {
+        let mut buf = InputBuffer::default();
+        buf.push(ActionInput::Attack, 8);
+        buf.push(ActionInput::Dash, 8);
+        assert_eq!(buf.slots.len(), 2);
+
+        // 两者都允许时优先消费 Dash，同时保留 Attack 供后续窗口消费
+        assert_eq!(buf.consume_if_allowed(|_| true), Some(ActionInput::Dash));
+        assert_eq!(buf.slots.len(), 1);
+        assert_eq!(buf.consume_if_allowed(|_| true), Some(ActionInput::Attack));
+        assert!(buf.slots.is_empty());
     }
 }

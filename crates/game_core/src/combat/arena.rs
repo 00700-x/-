@@ -164,6 +164,8 @@ pub struct Enemy {
     pub ranged_shot_done: bool,
     pub vulnerable_timer: f32,
     pub phase2: bool,
+    pub stagger_resist_timer: f32,
+    pub recent_staggers: u8,
 }
 
 /// 敌方弹幕（白无常·谢必安 长舌魂符）
@@ -183,6 +185,7 @@ pub struct ActiveAction {
     pub dir: Vec2,
     pub hit_ids: HashSet<u32>,
     pub ink_puddle_spawned: bool,
+    pub hex_triggered: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -864,6 +867,8 @@ impl CombatSandbox {
             ranged_shot_done: false,
             vulnerable_timer: 0.0,
             phase2: false,
+            stagger_resist_timer: 0.0,
+            recent_staggers: 0,
         });
     }
 
@@ -1297,12 +1302,14 @@ impl CombatSandbox {
             return events;
         }
 
-        if input.attack_pressed {
+        let can_start_charge = self.player.action.is_none()
+            && self.player.magick >= Self::OMEGA_MAGICK_COST;
+        if input.attack_pressed && !(can_start_charge && input.attack_held) {
             self.player
                 .input_buffer
                 .push(ActionInput::Attack, InputBuffer::DEFAULT_FRAMES);
         }
-        if input.special_pressed {
+        if input.special_pressed && !(can_start_charge && input.special_held) {
             self.player
                 .input_buffer
                 .push(ActionInput::Special, InputBuffer::DEFAULT_FRAMES);
@@ -1317,22 +1324,28 @@ impl CombatSandbox {
                 .input_buffer
                 .push(ActionInput::Dash, InputBuffer::DEFAULT_FRAMES);
         }
+        if input.hex_pressed {
+            self.player
+                .input_buffer
+                .push(ActionInput::Hex, InputBuffer::DEFAULT_FRAMES);
+        }
 
         if self.hitstop_frames > 0 {
             self.hitstop_frames -= 1;
             return events;
         }
 
-        if input.hex_pressed && self.player.hex_charge >= self.player.hex_max_charge {
-            self.trigger_hex_mountain_seal(&mut events);
-        }
-
         self.tick_player(input, &mut events);
+        let world_dt = if self.player.charge_time >= 0.12 {
+            FIXED_DT * 0.45
+        } else {
+            FIXED_DT
+        };
         self.tick_ink_puddles();
         self.tick_fire_patches(&mut events);
         self.tick_cast_zones(&mut events);
-        self.tick_enemies(&mut events);
-        self.tick_projectiles(&mut events);
+        self.tick_enemies(world_dt, &mut events);
+        self.tick_projectiles(world_dt, &mut events);
         self.resolve_enemy_separation();
         self.clamp_all_entities();
         self.cleanup_dead_enemies(&mut events);
@@ -1591,6 +1604,17 @@ impl CombatSandbox {
             self.player
                 .input_buffer
                 .push(omega, InputBuffer::DEFAULT_FRAMES);
+        } else if self.player.charge_time > 0.0 && !input.attack_held && !input.special_held {
+            // 未达蓄力阈值即松手：视为点按，补发普通普攻/特技
+            let tap = if self.player.charging_special {
+                ActionInput::Special
+            } else {
+                ActionInput::Attack
+            };
+            self.player.charge_time = 0.0;
+            self.player
+                .input_buffer
+                .push(tap, InputBuffer::DEFAULT_FRAMES);
         } else if !input.attack_held && !input.special_held {
             self.player.charge_time = 0.0;
         }
@@ -1599,6 +1623,7 @@ impl CombatSandbox {
         let magick = self.player.magick;
         let cast_cd = self.player.cast_cooldown;
         let dash_cd = self.player.dash_cooldown;
+        let hex_ready = self.player.hex_charge >= self.player.hex_max_charge;
 
         let consumed = self.player.input_buffer.consume_if_allowed(|next| {
             let resource_ok = match next {
@@ -1607,6 +1632,7 @@ impl CombatSandbox {
                     magick >= Self::OMEGA_MAGICK_COST
                 }
                 ActionInput::Dash => dash_cd <= 0.0,
+                ActionInput::Hex => hex_ready,
                 _ => true,
             };
             if !resource_ok {
@@ -1646,7 +1672,7 @@ impl CombatSandbox {
                     let lunge = if act.frame < 6 { 300.0 } else { 0.0 };
                     self.player.vel = act.dir * lunge;
                 }
-                ActionKind::OmegaSpecial | ActionKind::Cast => {
+                ActionKind::OmegaSpecial | ActionKind::Cast | ActionKind::Hex => {
                     self.player.vel = Vec2::ZERO;
                 }
             }
@@ -1661,6 +1687,10 @@ impl CombatSandbox {
                         radius: 62.0,
                         remaining: w.ink_puddle_duration(),
                     });
+                }
+                if act.kind == ActionKind::Hex && !act.hex_triggered {
+                    act.hex_triggered = true;
+                    self.trigger_hex_mountain_seal(events);
                 }
                 self.check_player_hitbox(&mut act, events);
             }
@@ -1816,6 +1846,12 @@ impl CombatSandbox {
                 self.player.combo_step = 0;
                 (ActionKind::OmegaSpecial, aim_dir)
             }
+            ActionInput::Hex => {
+                self.player.hex_charge = 0.0;
+                self.player.combo_step = 0;
+                self.player.charge_time = 0.0;
+                (ActionKind::Hex, aim_dir)
+            }
         };
 
         self.player.facing = dir;
@@ -1826,6 +1862,7 @@ impl CombatSandbox {
             dir,
             hit_ids: HashSet::new(),
             ink_puddle_spawned: false,
+            hex_triggered: false,
         });
         events.push(CombatEvent::ActionStarted {
             kind,
@@ -1861,7 +1898,7 @@ impl CombatSandbox {
                 },
                 SourceKind::Omega,
             ),
-            ActionKind::Dash | ActionKind::Cast => return,
+            ActionKind::Dash | ActionKind::Cast | ActionKind::Hex => return,
         };
         let range = spec.range;
         let min_dot = spec.min_dot;
@@ -2336,7 +2373,7 @@ impl CombatSandbox {
             .any(|z| z.is_fire && pos.distance(z.pos) <= z.radius + radius)
     }
 
-    fn tick_enemies(&mut self, events: &mut Vec<CombatEvent>) {
+    fn tick_enemies(&mut self, dt: f32, events: &mut Vec<CombatEvent>) {
         let player_pos = self.player.pos;
         let player_radius = self.player.radius;
         let damage_reduction = self.effective_damage_reduction();
@@ -2344,12 +2381,18 @@ impl CombatSandbox {
         let mut new_projectiles = Vec::new();
 
         for enemy in &mut self.enemies {
-            enemy.flash_timer = (enemy.flash_timer - FIXED_DT).max(0.0);
-            enemy.slow_timer = (enemy.slow_timer - FIXED_DT).max(0.0);
-            enemy.ink_mark_timer = (enemy.ink_mark_timer - FIXED_DT).max(0.0);
-            enemy.shock_timer = (enemy.shock_timer - FIXED_DT).max(0.0);
-            enemy.sprint_proc_cd = (enemy.sprint_proc_cd - FIXED_DT).max(0.0);
-            enemy.vulnerable_timer = (enemy.vulnerable_timer - FIXED_DT).max(0.0);
+            enemy.flash_timer = (enemy.flash_timer - dt).max(0.0);
+            enemy.slow_timer = (enemy.slow_timer - dt).max(0.0);
+            enemy.ink_mark_timer = (enemy.ink_mark_timer - dt).max(0.0);
+            enemy.shock_timer = (enemy.shock_timer - dt).max(0.0);
+            enemy.sprint_proc_cd = (enemy.sprint_proc_cd - dt).max(0.0);
+            enemy.vulnerable_timer = (enemy.vulnerable_timer - dt).max(0.0);
+            if enemy.stagger_resist_timer > 0.0 {
+                enemy.stagger_resist_timer = (enemy.stagger_resist_timer - dt).max(0.0);
+                if enemy.stagger_resist_timer <= 0.0 {
+                    enemy.recent_staggers = 0;
+                }
+            }
 
             if enemy.kind.is_boss() && !enemy.phase2 && enemy.hp > 0.0 && enemy.hp <= enemy.max_hp * 0.5 {
                 enemy.phase2 = true;
@@ -2629,14 +2672,14 @@ impl CombatSandbox {
                     }
                 }
                 EnemyAiState::Recover => {
-                    enemy.state_timer -= FIXED_DT;
+                    enemy.state_timer -= dt;
                     if enemy.state_timer <= 0.0 {
                         enemy.ai_state = EnemyAiState::Chase;
                     }
                 }
             }
 
-            enemy.pos += enemy.vel * FIXED_DT;
+            enemy.pos += enemy.vel * dt;
         }
 
         self.projectiles.extend(new_projectiles);
@@ -2657,12 +2700,12 @@ impl CombatSandbox {
         }
     }
 
-    fn tick_projectiles(&mut self, events: &mut Vec<CombatEvent>) {
+    fn tick_projectiles(&mut self, dt: f32, events: &mut Vec<CombatEvent>) {
         let mut i = 0;
         while i < self.projectiles.len() {
             let p = &mut self.projectiles[i];
-            p.pos += p.vel * FIXED_DT;
-            p.life -= FIXED_DT;
+            p.pos += p.vel * dt;
+            p.life -= dt;
 
             let hit_wall = p.pos.x.abs() > ARENA_HALF_W || p.pos.y.abs() > ARENA_HALF_H;
             let hit_obs = self.current_room.obstacles.iter().any(|o| {
@@ -2774,6 +2817,8 @@ fn apply_damage(enemy: &mut Enemy, damage: f32, knockback: Vec2, heavy: bool) ->
                 enemy.ai_state = EnemyAiState::Stagger;
                 enemy.state_timer = 1.25;
                 enemy.vel += knockback * 1.15;
+                enemy.recent_staggers = 0;
+                enemy.stagger_resist_timer = 0.0;
                 return (overflow, false, true);
             }
             enemy.vel += knockback * 0.12;
@@ -2782,9 +2827,27 @@ fn apply_damage(enemy: &mut Enemy, damage: f32, knockback: Vec2, heavy: bool) ->
     }
 
     enemy.hp = (enemy.hp - damage).max(0.0);
-    enemy.vel += knockback * if enemy.kind.is_boss() { 0.35 } else { 1.0 };
-    enemy.ai_state = EnemyAiState::Stagger;
-    enemy.state_timer = if heavy { 0.48 } else { 0.28 };
+    enemy.vel += knockback * if enemy.kind.is_boss() { 0.35 } else { 1.1 };
+
+    // M-13：Boss 默认霸体（仅破甲或重击触发硬直）；无甲小怪连续受击硬直递减，3 次后进入短暂霸体
+    if enemy.kind.is_boss() && !heavy {
+        return (damage, false, false);
+    }
+
+    let mult = match enemy.recent_staggers {
+        0 => 1.0,
+        1 => 0.6,
+        2 => 0.3,
+        _ => 0.0,
+    };
+    enemy.recent_staggers = enemy.recent_staggers.saturating_add(1);
+    enemy.stagger_resist_timer = 1.5;
+
+    if mult > 0.0 {
+        let base_stagger = if heavy { 0.42 } else { 0.22 };
+        enemy.ai_state = EnemyAiState::Stagger;
+        enemy.state_timer = base_stagger * mult;
+    }
     (damage, false, false)
 }
 
@@ -3282,5 +3345,112 @@ mod tests {
         s.reroll_draft();
         assert_eq!(s.rerolls_left, before);
         assert_eq!(s.state_stack.top_overlay(), Some(Overlay::HexTree));
+    }
+
+    #[test]
+    fn hold_attack_charges_omega_without_normal_attack() {
+        let mut s = CombatSandbox::new(11);
+        s.start_new_run();
+        let _ = s.jump_to_biome(BiomeId::GhostMarket, RoomKind::Combat);
+        // 站立按下并持续按住普攻 30 帧（0.50s > 0.42s 阈值）
+        for i in 0..30 {
+            let _ = s.tick(FrameInput {
+                attack_pressed: i == 0,
+                attack_held: true,
+                ..Default::default()
+            });
+            assert!(
+                s.player.action.is_none(),
+                "站立长按蓄力第 {i} 帧不应先打出普通普攻"
+            );
+        }
+        assert!(s.player.charge_time >= CombatSandbox::CHARGE_THRESHOLD);
+        // 松手立即释放 OmegaAttack
+        let _ = s.tick(FrameInput::default());
+        assert_eq!(
+            s.player.action.as_ref().map(|a| a.kind),
+            Some(ActionKind::OmegaAttack)
+        );
+    }
+
+    #[test]
+    fn short_tap_attack_fires_normal_attack_on_release() {
+        let mut s = CombatSandbox::new(12);
+        s.start_new_run();
+        let _ = s.jump_to_biome(BiomeId::GhostMarket, RoomKind::Combat);
+        for i in 0..3 {
+            let _ = s.tick(FrameInput {
+                attack_pressed: i == 0,
+                attack_held: true,
+                ..Default::default()
+            });
+        }
+        // 未达阈值松手 -> 补发普通 Attack1
+        let _ = s.tick(FrameInput::default());
+        assert_eq!(
+            s.player.action.as_ref().map(|a| a.kind),
+            Some(ActionKind::Attack1)
+        );
+    }
+
+    #[test]
+    fn hex_seal_runs_through_action_frames_with_startup() {
+        let mut s = CombatSandbox::new(23);
+        s.start_new_run();
+        let _ = s.jump_to_biome(BiomeId::GhostMarket, RoomKind::Combat);
+        s.player.hex_charge = s.player.hex_max_charge;
+
+        let ev0 = s.tick(FrameInput {
+            hex_pressed: true,
+            ..Default::default()
+        });
+        assert_eq!(s.player.action.as_ref().map(|a| a.kind), Some(ActionKind::Hex));
+        assert!(
+            !ev0.iter().any(|e| matches!(e, CombatEvent::HexCast { .. })),
+            "镇山大印前摇期间不应瞬发结算"
+        );
+
+        let mut cast_seen = false;
+        for _ in 0..10 {
+            let evs = s.tick(FrameInput::default());
+            if evs.iter().any(|e| matches!(e, CombatEvent::HexCast { .. })) {
+                cast_seen = true;
+                break;
+            }
+        }
+        assert!(cast_seen, "镇山大印进入 Active 帧后应触发 HexCast");
+    }
+
+    #[test]
+    fn unarmored_stagger_diminishes_and_boss_resists_light_stagger() {
+        let mut s = CombatSandbox::new(29);
+        s.start_new_run();
+        let _ = s.jump_to_biome(BiomeId::GhostMarket, RoomKind::Combat);
+        let grunt = s
+            .enemies
+            .iter_mut()
+            .find(|e| e.armor.is_none())
+            .expect("应有无甲小怪");
+        grunt.hp = 500.0;
+        let _ = apply_damage(grunt, 10.0, Vec2::ZERO, false);
+        let t1 = grunt.state_timer;
+        let _ = apply_damage(grunt, 10.0, Vec2::ZERO, false);
+        let t2 = grunt.state_timer;
+        let _ = apply_damage(grunt, 10.0, Vec2::ZERO, false);
+        let t3 = grunt.state_timer;
+        assert!(t1 > t2 && t2 > t3, "连续受击硬直时间应递减");
+
+        // 第 4 次进入短暂霸体，不打断 Chase
+        grunt.ai_state = EnemyAiState::Chase;
+        let _ = apply_damage(grunt, 10.0, Vec2::ZERO, false);
+        assert_eq!(grunt.ai_state, EnemyAiState::Chase);
+
+        // Boss 无甲时轻击也不打断
+        let _ = s.jump_to_biome(BiomeId::SenluoPalace, RoomKind::Boss);
+        let boss = &mut s.enemies[0];
+        boss.armor = None;
+        boss.ai_state = EnemyAiState::Chase;
+        let _ = apply_damage(boss, 15.0, Vec2::ZERO, false);
+        assert_eq!(boss.ai_state, EnemyAiState::Chase);
     }
 }
