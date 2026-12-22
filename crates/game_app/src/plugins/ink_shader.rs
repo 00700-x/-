@@ -64,7 +64,7 @@ fn spawn_ink_overlay(
         _pad2: 0.0,
     });
     commands.spawn((
-        Mesh2d(meshes.add(Rectangle::new(1400.0, 820.0))),
+        Mesh2d(meshes.add(Rectangle::new(2600.0, 1500.0))),
         MeshMaterial2d(handle.clone()),
         Transform::from_xyz(0.0, 0.0, 80.0),
     ));

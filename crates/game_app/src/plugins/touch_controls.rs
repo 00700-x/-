@@ -40,6 +40,8 @@ pub enum TouchAction {
     Cast,
     Dash,
     Hex,
+    OpenBuild,
+    OpenHexTree,
 }
 
 #[derive(Component)]
@@ -88,12 +90,12 @@ fn setup_touch_ui(mut commands: Commands) {
             Visibility::Hidden,
         ))
         .with_children(|root| {
-            // 左下角：虚拟摇杆底座
+            // 左下角：虚拟摇杆底座（留出刘海/圆角安全边距）
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(46.0),
-                    bottom: Val::Px(46.0),
+                    left: Val::Px(64.0),
+                    bottom: Val::Px(44.0),
                     width: Val::Px(132.0),
                     height: Val::Px(132.0),
                     border: UiRect::all(Val::Px(2.0)),
@@ -120,13 +122,54 @@ fn setup_touch_ui(mut commands: Commands) {
                 ));
             });
 
-            // 右下角：技能触控按键集群
+            // 右上角：移动端快捷按钮（构筑总览 / 天机星盘）
+            root.spawn(Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(14.0),
+                right: Val::Px(28.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|bar| {
+                for &(action, label, bg) in &[
+                    (TouchAction::OpenBuild, "BUILD", paper),
+                    (TouchAction::OpenHexTree, "STAR", gold),
+                ] {
+                    bar.spawn((
+                        TouchActionButton(action),
+                        Button,
+                        Node {
+                            padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+                            border: UiRect::all(Val::Px(1.5)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BackgroundColor(bg),
+                        BorderColor(ink),
+                        BorderRadius::all(Val::Px(6.0)),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Text::new(label),
+                            TextFont {
+                                font_size: 14.0,
+                                ..default()
+                            },
+                            TextColor(ink),
+                        ));
+                    });
+                }
+            });
+
+            // 右下角：技能触控按键集群（留出右侧圆角安全边距）
             let buttons: &[(TouchAction, &str, f32, f32, f32, Color)] = &[
-                (TouchAction::Attack, "ATK", 36.0, 42.0, 82.0, vermilion),
-                (TouchAction::Special, "SPL", 132.0, 48.0, 68.0, paper),
-                (TouchAction::Dash, "DSH", 38.0, 138.0, 68.0, paper),
-                (TouchAction::Cast, "CST", 130.0, 128.0, 62.0, paper),
-                (TouchAction::Hex, "HEX", 206.0, 102.0, 62.0, gold),
+                (TouchAction::Attack, "ATK", 48.0, 40.0, 84.0, vermilion),
+                (TouchAction::Special, "SPL", 146.0, 44.0, 68.0, paper),
+                (TouchAction::Dash, "DSH", 50.0, 138.0, 68.0, paper),
+                (TouchAction::Cast, "CST", 144.0, 126.0, 62.0, paper),
+                (TouchAction::Hex, "HEX", 220.0, 98.0, 62.0, gold),
             ];
 
             for &(action, label, right, bottom, size, bg) in buttons {
@@ -197,6 +240,7 @@ fn sync_touch_ui_visibility(
 fn handle_touch_joystick(
     touches: Res<Touches>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
     sandbox: Res<SandboxRes>,
     mut state: ResMut<TouchControlsState>,
 ) {
@@ -213,9 +257,10 @@ fn handle_touch_joystick(
     let Ok(window) = windows.get_single() else {
         return;
     };
+    let scale = ui_scale.0.max(0.4);
     let half_w = window.width() * 0.5;
-    let max_radius = 64.0_f32;
-    let deadzone = 6.0_f32;
+    let max_radius = 64.0_f32 * scale;
+    let deadzone = 6.0_f32 * scale;
 
     if state.joystick_touch_id.is_none() {
         for touch in touches.iter_just_pressed() {
@@ -236,10 +281,10 @@ fn handle_touch_joystick(
             if len > deadzone {
                 dir = dir / len.max(max_radius);
                 state.move_vec = dir.clamp_length_max(1.0);
-                state.joystick_knob = delta.clamp_length_max(max_radius * 0.72);
+                state.joystick_knob = delta.clamp_length_max(max_radius * 0.72) / scale;
             } else {
                 state.move_vec = Vec2::ZERO;
-                state.joystick_knob = delta;
+                state.joystick_knob = delta / scale;
             }
         } else {
             state.joystick_touch_id = None;
@@ -252,6 +297,8 @@ fn handle_touch_joystick(
 fn handle_touch_buttons(
     mut state: ResMut<TouchControlsState>,
     mut pending: ResMut<PendingInputs>,
+    mut sandbox: ResMut<SandboxRes>,
+    mut debug_ui: ResMut<crate::plugins::debug_panel::DebugUiState>,
     mut query: Query<(&Interaction, &TouchActionButton), Changed<Interaction>>,
 ) {
     if !state.enabled {
@@ -286,6 +333,23 @@ fn handle_touch_buttons(
             TouchAction::Hex => {
                 if pressed {
                     pending.hex_pressed = true;
+                }
+            }
+            TouchAction::OpenBuild => {
+                if pressed {
+                    debug_ui.build_open = !debug_ui.build_open;
+                }
+            }
+            TouchAction::OpenHexTree => {
+                if pressed {
+                    if sandbox.0.hex_tree_open {
+                        sandbox.0.close_hex_tree();
+                    } else if !matches!(
+                        sandbox.0.state_stack.flow,
+                        RunFlow::Hub | RunFlow::Settlement | RunFlow::MainMenu
+                    ) {
+                        sandbox.0.open_hex_tree();
+                    }
                 }
             }
         }

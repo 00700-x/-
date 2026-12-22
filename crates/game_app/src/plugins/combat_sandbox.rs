@@ -109,6 +109,12 @@ struct DashAfterimage {
 }
 
 #[derive(Component)]
+struct HudCombatRoot;
+
+#[derive(Component)]
+struct HudControlsHint;
+
+#[derive(Component)]
 struct HudHpFill;
 
 #[derive(Component)]
@@ -129,7 +135,16 @@ impl Plugin for CombatSandboxPlugin {
             .init_resource::<PendingInputs>()
             .init_resource::<ViewState>()
             .add_systems(Startup, setup_hud)
-            .add_systems(Update, (capture_input, update_vfx, update_camera_shake, update_hud))
+            .add_systems(
+                Update,
+                (
+                    sync_responsive_ui_scale,
+                    capture_input,
+                    update_vfx,
+                    update_camera_shake,
+                    update_hud,
+                ),
+            )
             .add_systems(FixedUpdate, step_sandbox)
             .add_systems(PostUpdate, render_sandbox_gizmos);
     }
@@ -138,10 +153,11 @@ impl Plugin for CombatSandboxPlugin {
 fn setup_hud(mut commands: Commands) {
     commands
         .spawn((
+            HudCombatRoot,
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(14.0),
-                left: Val::Px(18.0),
+                left: Val::Px(22.0),
                 padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 flex_direction: FlexDirection::Column,
@@ -233,6 +249,7 @@ fn setup_hud(mut commands: Commands) {
         });
 
     commands.spawn((
+        HudControlsHint,
         Node {
             position_type: PositionType::Absolute,
             bottom: Val::Px(12.0),
@@ -771,14 +788,55 @@ fn update_camera_shake(
     }
 }
 
+fn sync_responsive_ui_scale(
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut ui_scale: ResMut<UiScale>,
+) {
+    let Ok(window) = windows.get_single() else {
+        return;
+    };
+    let w = window.width();
+    let h = window.height();
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+    let target = (h / 720.0).min(w / 1280.0).clamp(0.60, 1.25);
+    if (ui_scale.0 - target).abs() > 0.01 {
+        ui_scale.0 = target;
+    }
+}
+
 fn update_hud(
     sandbox: Res<SandboxRes>,
+    touch: Option<Res<crate::plugins::touch_controls::TouchControlsState>>,
     mut clear_color: ResMut<ClearColor>,
+    mut hud_root_q: Query<&mut Visibility, (With<HudCombatRoot>, Without<HudControlsHint>)>,
+    mut hint_q: Query<&mut Visibility, (With<HudControlsHint>, Without<HudCombatRoot>)>,
     mut hp_q: Query<&mut Node, (With<HudHpFill>, Without<HudMagickFill>, Without<HudHexFill>)>,
     mut mp_q: Query<&mut Node, (With<HudMagickFill>, Without<HudHpFill>, Without<HudHexFill>)>,
     mut hex_q: Query<&mut Node, (With<HudHexFill>, Without<HudHpFill>, Without<HudMagickFill>)>,
     mut text_q: Query<&mut Text, With<HudStatsText>>,
 ) {
+    let in_menu = matches!(
+        sandbox.0.state_stack.flow,
+        game_core::state::RunFlow::Hub | game_core::state::RunFlow::Settlement
+    );
+    let touch_on = touch.as_ref().is_some_and(|t| t.enabled);
+    for mut vis in &mut hud_root_q {
+        *vis = if in_menu {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
+    for mut vis in &mut hint_q {
+        *vis = if in_menu || touch_on {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
+
     clear_color.0 = match sandbox.0.director.biome {
         game_core::room::layout::BiomeId::GhostMarket => Color::srgb(0.95, 0.94, 0.91),
         game_core::room::layout::BiomeId::BloodRiver => Color::srgb(0.86, 0.91, 0.91),
