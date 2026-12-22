@@ -418,7 +418,7 @@ fn handle_combat_event(
 ) {
     match ev {
         CombatEvent::ActionStarted { kind, pos, dir } => {
-            if !matches!(kind, ActionKind::Dash | ActionKind::Cast) {
+            if !matches!(kind, ActionKind::Dash | ActionKind::Cast | ActionKind::Hex) {
                 sfx.0.push(SfxKind::Slash);
             }
             let (radius, color, life, wide) = match kind {
@@ -427,7 +427,7 @@ fn handle_combat_event(
                 ActionKind::Special => (165.0, JADE_MAGICK, 0.20, false),
                 ActionKind::OmegaAttack => (165.0, VERMILION, 0.30, true),
                 ActionKind::OmegaSpecial => (195.0, VERMILION, 0.34, true),
-                ActionKind::Dash | ActionKind::Cast => return,
+                ActionKind::Dash | ActionKind::Cast | ActionKind::Hex => return,
             };
             if matches!(kind, ActionKind::OmegaAttack | ActionKind::OmegaSpecial) {
                 view.shake_intensity = view.shake_intensity.max(9.0);
