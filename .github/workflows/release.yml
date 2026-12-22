@@ -70,6 +70,12 @@ jobs:
       - name: Build Android APK
         working-directory: crates/game_app
         run: cargo apk build --release --lib
+      - name: Verify Android NativeActivity entrypoint
+        run: |
+          SO_PATH="target/aarch64-linux-android/release/libgame_app.so"
+          echo "Checking exported entry symbols in $SO_PATH"
+          nm -D "$SO_PATH" | grep -E "ANativeActivity_onCreate|android_main"
+          nm -D "$SO_PATH" | grep -q "ANativeActivity_onCreate"
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:

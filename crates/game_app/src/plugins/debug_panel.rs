@@ -48,16 +48,27 @@ fn ensure_cjk_font(mut contexts: EguiContexts, mut ui_state: ResMut<DebugUiState
     if ui_state.fonts_loaded {
         return;
     }
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     ui_state.fonts_loaded = true;
 
-    let ctx = contexts.ctx_mut();
     apply_ink_wash_theme(ctx);
 
     let candidates = [
+        // Android 系统字体
+        "/system/fonts/NotoSerifCJK-Regular.ttc",
+        "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/DroidSansFallback.ttf",
+        // Linux 系统字体
         "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        // Windows 系统字体
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
@@ -193,7 +204,9 @@ fn draw_hub_overlay(
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     let mut talk_npc: Option<&'static str> = None;
     let mut start_run = false;
     let mut continue_run = false;
@@ -348,7 +361,9 @@ fn draw_arcana_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRe
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     let mut toggle_id: Option<String> = None;
     let mut close = false;
     let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
@@ -399,7 +414,9 @@ fn draw_hex_tree_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandbox
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     let mut unlock_id: Option<String> = None;
     let mut close = false;
     let pts = sandbox.0.hex_tree.star_points;
@@ -476,7 +493,9 @@ fn draw_build_overlay(
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     let mut close = false;
 
     egui::Window::new("当前构筑 · 神敕总览 (Tab)")
@@ -568,7 +587,9 @@ fn draw_dialogue_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandbox
         return;
     };
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     let mut advance = false;
     let is_last = idx + 1 >= entry.lines.len();
 
@@ -604,7 +625,9 @@ fn draw_door_bar(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     let mut chosen: Option<usize> = None;
     let mut do_reroll = false;
 
@@ -644,7 +667,9 @@ fn draw_shop_or_npc_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sand
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     match sandbox.0.state_stack.flow {
         RunFlow::RoomShop => {
             let mut buy_idx: Option<usize> = None;
@@ -712,7 +737,9 @@ fn draw_boon_draft_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     let mut picked: Option<usize> = None;
     let mut do_reroll = false;
     let mut do_skip = false;
@@ -785,7 +812,9 @@ fn draw_settlement_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     let mut go_hub = false;
     let mut restart = false;
 
@@ -853,7 +882,9 @@ fn draw_debug_panel(
         return;
     }
 
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     egui::Window::new("幽冥调试台 (F1)")
         .default_width(370.0)
         .default_pos(egui::pos2(880.0, 20.0))
