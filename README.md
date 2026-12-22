@@ -2,6 +2,15 @@
 
 基于 **Rust + Bevy 0.15** 开发的水墨国风动作肉鸽游戏（Hades 1/2 架构灵感）。
 
+## 下载安装（Windows & Android）
+
+| 平台 | 安装包直链（最新 Release） | v0.2.0 构建产物（Actions Artifacts） | 使用说明 |
+| :--- | :--- | :--- | :--- |
+| **Windows (x64)** | [youming-tingbai-windows-x64.zip](https://github.com/00700-x/-/releases/latest/download/youming-tingbai-windows-x64.zip) | [v0.2.0 Windows 构建页](https://github.com/00700-x/-/actions/runs/51002056486)（下载 `youming-tingbai-windows-x64`） | 解压后双击 `youming-tingbai.exe` 运行 |
+| **Android (ARM64)** | [youming-tingbai.apk](https://github.com/00700-x/-/releases/latest/download/youming-tingbai.apk) | [v0.2.0 Android 构建页](https://github.com/00700-x/-/actions/runs/51002056486)（下载 `youming-tingbai-android-arm64`） | 允许安装未知来源应用后直接安装；内置虚拟摇杆与技能键 |
+
+> 全部历史版本可在 [GitHub Releases](https://github.com/00700-x/-/releases) 查看；如需自行打包或了解 iOS 说明，见 [`docs/PACKAGING.md`](docs/PACKAGING.md)。
+
 ## 项目结构
 
 ```text
