@@ -31,12 +31,12 @@ cargo build --release -p game_app
 ```bash
 rustup target add aarch64-linux-android
 cargo install cargo-apk --locked
-cargo apk build --release -p game_app
+cargo apk build --release -p game_app --lib
 ```
 
 APK 产物位于 `target/release/apk/`。
 
-> **说明**：`crates/game_app` 已配置为 `cdylib + rlib` 并使用 `#[bevy_main]` 入口，同时在 `Cargo.toml` 中声明了横屏（`landscape`）与 `com.youming.tingbai` 包名。
+> **说明**：`crates/game_app` 已配置为 `cdylib + rlib` 并使用 `#[bevy_main]` 入口，同时在 `Cargo.toml` 中声明了横屏（`landscape`）与 `com.youming.tingbai` 包名。所有 RON 配置表与 B 线美术资源已通过编译期嵌入打包，不依赖 APK 外部文件系统路径。
 
 ### 3. iOS（说明）
 
@@ -44,6 +44,6 @@ iOS 应用构建必须依赖 **macOS + Xcode + Apple Developer 签名证书**，
 
 ---
 
-## 三、手机端操作提示
+## 三、手机端操作说明
 
-当前版本的核心战斗输入仍以 **键盘/鼠标** 为主（`WASD` / 鼠标左键/右键 / `Q`/`E` / `Space` / `F`）。在安卓真机发布前，建议补充一套轻量 **触控虚拟摇杆与技能按钮**（可直接映射至现有的 `PendingInputs` 与 `FrameInput`）。
+Android / iOS 端已默认启用 **触控虚拟摇杆（左侧半屏）+ 技能按键集群（右下角 `ATK`/`SPL`/`DSH`/`CST`/`HEX`）+ 自动索敌最近敌人**；桌面端默认隐藏，可按 `F4` 切换预览。
