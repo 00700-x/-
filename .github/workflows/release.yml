@@ -96,10 +96,20 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" \
-            release-assets/youming-tingbai-windows-x64.zip \
-            release-assets/youming-tingbai.apk \
-            --title "《幽冥停摆》 $TAG (Windows & Android)" \
-            --generate-notes
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              release-assets/youming-tingbai-windows-x64.zip \
+              release-assets/youming-tingbai.apk \
+              --repo "${{ github.repository }}" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              release-assets/youming-tingbai-windows-x64.zip \
+              release-assets/youming-tingbai.apk \
+              --repo "${{ github.repository }}" \
+              --title "《幽冥停摆》 $TAG (Windows & Android)" \
+              --generate-notes
+          fi
