@@ -101,22 +101,36 @@ pub fn default_arcana_catalog() -> Vec<ArcanaCard> {
     ]
 }
 
-/// 局外永久配置与「人间香火（渐进减伤模式）」/「天劫契」
+/// 局外永久配置与「人间香火（渐进减伤模式）」/「天劫契」/「跨局功德」
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetaSettings {
     /// 人间香火（慈悲渡）：开启后每次战死永久 +2% 减伤（上限 80%）
     pub incense_mode_enabled: bool,
     pub incense_stacks: u32,
-    /// 天劫契：敌人护甲与血量强化
+    /// 天劫契：敌人护甲与血量强化 (+30%)，换取结算功德收益 +50%
     pub oath_hard_armor: bool,
+    /// 跨局沉淀的功德香火（用于茶肆永久扩充命格符盘神识上限）
+    #[serde(default)]
+    pub merit: u32,
 }
 
 impl MetaSettings {
+    pub const ARCANA_EXPAND_COST: u32 = 120;
+    pub const ARCANA_MAX_CAPACITY: u32 = 16;
+
     pub fn damage_reduction(&self) -> f32 {
         if !self.incense_mode_enabled {
             return 0.0;
         }
         (self.incense_stacks as f32 * 0.02).min(0.80)
+    }
+
+    pub fn merit_multiplier(&self) -> f32 {
+        if self.oath_hard_armor {
+            1.5
+        } else {
+            1.0
+        }
     }
 
     pub fn record_death(&mut self) {
@@ -150,6 +164,7 @@ mod tests {
             incense_mode_enabled: true,
             incense_stacks: 0,
             oath_hard_armor: false,
+            merit: 0,
         };
         meta.record_death();
         assert!((meta.damage_reduction() - 0.02).abs() < 0.001);

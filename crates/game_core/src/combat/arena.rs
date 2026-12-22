@@ -639,6 +639,19 @@ impl CombatSandbox {
         self.sync_incense_fact();
     }
 
+    /// 消耗跨局功德永久扩充命格符盘神识上限（最高 16）
+    pub fn expand_arcana_capacity(&mut self) -> bool {
+        if self.arcana_board.capacity >= MetaSettings::ARCANA_MAX_CAPACITY
+            || self.meta_settings.merit < MetaSettings::ARCANA_EXPAND_COST
+        {
+            return false;
+        }
+        self.meta_settings.merit -= MetaSettings::ARCANA_EXPAND_COST;
+        self.arcana_board.capacity += 1;
+        self.save_dirty_meta = true;
+        true
+    }
+
     pub fn to_run_save(&self) -> RunSave {
         RunSave {
             schema_version: SAVE_SCHEMA_VERSION,
@@ -647,8 +660,11 @@ impl CombatSandbox {
             biome: self.director.biome,
             depth: self.director.depth,
             current_reward: self.director.current_reward,
+            room_id: self.current_room.id.clone(),
             hp: self.player.hp,
             max_hp: self.player.max_hp,
+            magick: Some(self.player.magick),
+            hex_charge: self.player.hex_charge,
             coins: self.coins,
             kills: self.kills,
             rerolls_left: self.rerolls_left,
@@ -674,12 +690,19 @@ impl CombatSandbox {
         self.player = Player::default();
         self.player.max_hp = save.max_hp;
         self.player.hp = save.hp.clamp(1.0, save.max_hp);
+        if let Some(m) = save.magick {
+            self.player.magick = m.clamp(0.0, self.player.max_magick);
+        }
+        self.player.hex_charge = save.hex_charge.clamp(0.0, self.player.hex_max_charge);
         let kind = if self.director.depth >= self.director.total_rooms {
             RoomKind::Boss
         } else {
             save.current_reward.room_kind()
         };
-        self.current_room = self.director.pick_template(kind, &mut self.rng);
+        self.current_room = self
+            .director
+            .find_template_by_id(&save.room_id)
+            .unwrap_or_else(|| self.director.pick_template(kind, &mut self.rng));
         self.setup_current_room();
     }
 
@@ -1511,6 +1534,13 @@ impl CombatSandbox {
                 self.settlement_reason = "魂魄经引魂灯拽回忘川茶肆 · 还魂汤池".into();
             }
         }
+
+        // M-19：结算跨局功德沉淀（天劫契激活时收益 +50%）
+        let base_merit = self.kills * 4 + self.director.depth * 10 + if victory { 120 } else { 15 };
+        let earned_merit = ((base_merit as f32) * self.meta_settings.merit_multiplier()).round() as u32;
+        self.meta_settings.merit = self.meta_settings.merit.saturating_add(earned_merit);
+        self.settlement_reason
+            .push_str(&format!("（本局沉淀功德 +{earned_merit}）"));
     }
 
     fn trigger_hex_mountain_seal(&mut self, events: &mut Vec<CombatEvent>) {
@@ -2439,7 +2469,7 @@ impl CombatSandbox {
 
             match enemy.ai_state {
                 EnemyAiState::Stagger => {
-                    enemy.state_timer -= FIXED_DT;
+                    enemy.state_timer -= dt;
                     if enemy.state_timer <= 0.0 {
                         enemy.ai_state = EnemyAiState::Chase;
                     }
@@ -2464,11 +2494,23 @@ impl CombatSandbox {
                         EnemyKind::FallenImmortalBoss => (150.0, 340.0, 0.48),
                         EnemyKind::HeavenMarshalBoss => (118.0, 390.0, 0.56),
                     };
-                    if enemy.kind == EnemyKind::WhiteGuard && dist < 170.0 {
-                        enemy.pos -= dir_to_player * speed * 0.6 * slow_mul * FIXED_DT;
+                    let desired_dir = if enemy.kind.is_ranged() && dist < 145.0 {
+                        -dir_to_player
                     } else {
-                        enemy.pos += dir_to_player * speed * slow_mul * FIXED_DT;
-                    }
+                        dir_to_player
+                    };
+                    let move_dir = steer_around_obstacles(
+                        enemy.pos,
+                        enemy.radius,
+                        desired_dir,
+                        &self.current_room.obstacles,
+                    );
+                    let retreat_scale = if enemy.kind.is_ranged() && dist < 145.0 {
+                        0.65
+                    } else {
+                        1.0
+                    };
+                    enemy.pos += move_dir * speed * retreat_scale * slow_mul * dt;
                     if dist <= trigger_dist {
                         enemy.ai_state = EnemyAiState::Windup;
                         enemy.state_timer = windup;
@@ -2477,7 +2519,7 @@ impl CombatSandbox {
                     }
                 }
                 EnemyAiState::Windup => {
-                    enemy.state_timer -= FIXED_DT;
+                    enemy.state_timer -= dt;
                     if !matches!(enemy.kind, EnemyKind::PaperGrunt | EnemyKind::PaperEffigy) {
                         enemy.facing = dir_to_player;
                     }
@@ -2806,6 +2848,37 @@ fn push_circle_out_of_aabb(pos: &mut Vec2, radius: f32, obs: &ObstacleRect) {
             pos.y = min.y - radius;
         }
     }
+}
+
+/// 简易障碍切向避障（M-16）：探测前方 1.2 个身位是否撞柱，若受阻则沿左右切向中更顺路的一侧绕行
+fn steer_around_obstacles(
+    pos: Vec2,
+    radius: f32,
+    desired_dir: Vec2,
+    obstacles: &[ObstacleRect],
+) -> Vec2 {
+    if desired_dir.length_squared() < 0.001 || obstacles.is_empty() {
+        return desired_dir;
+    }
+    let probe = pos + desired_dir * (radius * 1.2 + 12.0);
+    let blocked = obstacles.iter().find(|obs| {
+        let margin = radius + 4.0;
+        (probe.x - obs.center.x).abs() < obs.half_size.x + margin
+            && (probe.y - obs.center.y).abs() < obs.half_size.y + margin
+    });
+    let Some(obs) = blocked else {
+        return desired_dir;
+    };
+    let left = Vec2::new(-desired_dir.y, desired_dir.x);
+    let right = -left;
+    let to_obs = (obs.center - pos).normalize_or_zero();
+    // 选择背离障碍中心的一侧切向，再微融目标方向
+    let tangent = if left.dot(to_obs) < right.dot(to_obs) {
+        left
+    } else {
+        right
+    };
+    (tangent * 0.85 + desired_dir * 0.15).normalize_or_zero()
 }
 
 fn apply_damage(enemy: &mut Enemy, damage: f32, knockback: Vec2, heavy: bool) -> (f32, bool, bool) {
@@ -3452,5 +3525,47 @@ mod tests {
         boss.ai_state = EnemyAiState::Chase;
         let _ = apply_damage(boss, 15.0, Vec2::ZERO, false);
         assert_eq!(boss.ai_state, EnemyAiState::Chase);
+    }
+
+    #[test]
+    fn run_save_v3_restores_magick_hex_charge_and_room_id() {
+        let mut s = CombatSandbox::new(66);
+        s.start_run_on_route(RouteId::HeavenGate);
+        let _ = s.jump_to_biome(BiomeId::ShuRoad, RoomKind::Combat);
+        let expected_room = s.current_room.id.clone();
+        s.player.magick = 37.5;
+        s.player.hex_charge = 64.0;
+        let snap = s.to_run_save();
+
+        let mut restored = CombatSandbox::new(1);
+        restored.apply_run_save(snap);
+        assert_eq!(restored.current_room.id, expected_room);
+        assert!((restored.player.magick - 37.5).abs() < 0.01);
+        assert!((restored.player.hex_charge - 64.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn finish_run_awards_merit_with_oath_bonus_and_expands_arcana() {
+        let mut s = CombatSandbox::new(71);
+        s.meta_settings.oath_hard_armor = true;
+        s.start_new_run();
+        s.kills = 10;
+        s.finish_run(true);
+        // base = 10*4 + 1*10 + 120 = 170; * 1.5 = 255
+        assert_eq!(s.meta_settings.merit, 255);
+        let old_cap = s.arcana_board.capacity;
+        assert!(s.expand_arcana_capacity());
+        assert_eq!(s.arcana_board.capacity, old_cap + 1);
+        assert_eq!(s.meta_settings.merit, 255 - MetaSettings::ARCANA_EXPAND_COST);
+    }
+
+    #[test]
+    fn steer_around_obstacles_deflects_away_from_blocking_pillar() {
+        let obs = vec![ObstacleRect {
+            center: Vec2::new(40.0, 0.0),
+            half_size: Vec2::new(24.0, 24.0),
+        }];
+        let steered = steer_around_obstacles(Vec2::ZERO, 18.0, Vec2::X, &obs);
+        assert!(steered.y.abs() > 0.5, "前方有柱子时应切向偏转绕行: {steered:?}");
     }
 }

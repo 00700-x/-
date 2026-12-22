@@ -11,7 +11,7 @@ use crate::hex_tree::HexTreeState;
 use crate::meta::{ArcanaBoard, MetaSettings};
 use crate::room::layout::{BiomeId, DoorReward, RouteId};
 
-pub const SAVE_SCHEMA_VERSION: u32 = 2;
+pub const SAVE_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Error)]
 pub enum SaveError {
@@ -56,8 +56,14 @@ pub struct RunSave {
     pub biome: BiomeId,
     pub depth: u32,
     pub current_reward: DoorReward,
+    #[serde(default)]
+    pub room_id: String,
     pub hp: f32,
     pub max_hp: f32,
+    #[serde(default)]
+    pub magick: Option<f32>,
+    #[serde(default)]
+    pub hex_charge: f32,
     pub coins: u32,
     pub kills: u32,
     pub rerolls_left: u32,
@@ -87,7 +93,7 @@ pub fn save_ron_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), SaveE
 pub fn load_meta(path: &Path) -> Result<MetaSave, SaveError> {
     let text = fs::read_to_string(path)?;
     let mut data: MetaSave = ron::from_str(&text)?;
-    if data.schema_version != 1 && data.schema_version != SAVE_SCHEMA_VERSION {
+    if !(1..=SAVE_SCHEMA_VERSION).contains(&data.schema_version) {
         return Err(SaveError::SchemaMismatch {
             found: data.schema_version,
             expected: SAVE_SCHEMA_VERSION,
@@ -100,7 +106,7 @@ pub fn load_meta(path: &Path) -> Result<MetaSave, SaveError> {
 pub fn load_run(path: &Path) -> Result<RunSave, SaveError> {
     let text = fs::read_to_string(path)?;
     let mut data: RunSave = ron::from_str(&text)?;
-    if data.schema_version != 1 && data.schema_version != SAVE_SCHEMA_VERSION {
+    if !(1..=SAVE_SCHEMA_VERSION).contains(&data.schema_version) {
         return Err(SaveError::SchemaMismatch {
             found: data.schema_version,
             expected: SAVE_SCHEMA_VERSION,
@@ -128,12 +134,14 @@ mod tests {
         let mut meta = MetaSave::default();
         meta.facts.set_flag("killed_by_boss_wuchang");
         meta.facts.inc_counter("death_count", 3);
+        meta.settings.merit = 240;
         save_ron_atomic(&meta_path, &meta).unwrap();
 
         let loaded_meta = load_meta(&meta_path).unwrap();
         assert_eq!(loaded_meta.schema_version, SAVE_SCHEMA_VERSION);
         assert!(loaded_meta.facts.has_flag("killed_by_boss_wuchang"));
         assert_eq!(loaded_meta.facts.get_counter("death_count"), 3);
+        assert_eq!(loaded_meta.settings.merit, 240);
 
         let mut hex_tree = HexTreeState::default();
         hex_tree.star_points = 3;
@@ -145,8 +153,11 @@ mod tests {
             biome: BiomeId::ShuRoad,
             depth: 2,
             current_reward: DoorReward::BoonThunder,
+            room_id: "sr_02_combat".into(),
             hp: 82.0,
             max_hp: 135.0,
+            magick: Some(42.5),
+            hex_charge: 75.0,
             coins: 60,
             kills: 15,
             rerolls_left: 2,
@@ -159,6 +170,9 @@ mod tests {
         assert_eq!(loaded_run.schema_version, SAVE_SCHEMA_VERSION);
         assert_eq!(loaded_run.route, RouteId::HeavenGate);
         assert_eq!(loaded_run.biome, BiomeId::ShuRoad);
+        assert_eq!(loaded_run.room_id, "sr_02_combat");
+        assert_eq!(loaded_run.magick, Some(42.5));
+        assert!((loaded_run.hex_charge - 75.0).abs() < 0.01);
         assert_eq!(loaded_run.weapon_aspect, WeaponAspectId::IronFan);
         assert_eq!(loaded_run.hex_tree.star_points, 3);
         assert!(loaded_run.hex_tree.is_unlocked("hex_charge_fast"));

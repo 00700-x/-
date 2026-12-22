@@ -85,6 +85,10 @@ impl RunDirector {
         self.current_reward = DoorReward::NoReward;
     }
 
+    pub fn find_template_by_id(&self, id: &str) -> Option<RoomTemplate> {
+        self.templates.iter().find(|t| t.id == id).cloned()
+    }
+
     pub fn pick_template(&mut self, kind: RoomKind, rng: &mut SeededRngSet) -> RoomTemplate {
         let candidates: Vec<&RoomTemplate> = self
             .templates
@@ -178,8 +182,6 @@ impl RunDirector {
         } else if next_depth == 3 && has_npc && !self.visited_npc {
             picked.push((DoorReward::Npc, RoomKind::Npc));
         } else if next_depth >= 5 && has_shop && !self.visited_shop {
-            picked.push((DoorReward::Shop, RoomKind::Shop));
-        } else if next_depth == self.total_rooms - 1 && has_shop && !self.visited_shop {
             picked.push((DoorReward::Shop, RoomKind::Shop));
         }
 
