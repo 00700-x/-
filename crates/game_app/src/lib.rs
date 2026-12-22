@@ -51,6 +51,9 @@ fn setup(mut commands: Commands, core: Res<CoreState>) {
 
 #[bevy_main]
 pub fn main() {
+    #[cfg(target_arch = "wasm32")]
+    console_error_panic_hook::set_once();
+
     App::new()
         .add_plugins(
             DefaultPlugins
@@ -62,6 +65,9 @@ pub fn main() {
                     primary_window: Some(Window {
                         title: "《幽冥停摆》 - Route A & B + Procedural Audio".into(),
                         resolution: (1280.0_f32, 720.0_f32).into(),
+                        canvas: Some("#youming-canvas".into()),
+                        fit_canvas_to_parent: true,
+                        prevent_default_event_handling: true,
                         ..default()
                     }),
                     ..default()

@@ -59,7 +59,7 @@ bevy = { version = "0.15", default-features = false, features = [
     "webgl2",
     "x11",
 ] }
-bevy_egui = "0.31"
+bevy_egui = { version = "0.31", default-features = false, features = ["open_url", "default_fonts", "render"] }
 
 # 开发期编译加速配置：自身代码轻度优化，依赖库全量优化
 [profile.dev]
