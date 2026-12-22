@@ -9,6 +9,7 @@ pub struct SeededRngSet {
     pub boon: ChaCha8Rng,
     pub enemy: ChaCha8Rng,
     pub dialogue: ChaCha8Rng,
+    pub crit: ChaCha8Rng,
 }
 
 impl SeededRngSet {
@@ -19,6 +20,7 @@ impl SeededRngSet {
             boon: ChaCha8Rng::seed_from_u64(master_seed ^ 0xA5A5_2002),
             enemy: ChaCha8Rng::seed_from_u64(master_seed ^ 0xA5A5_3003),
             dialogue: ChaCha8Rng::seed_from_u64(master_seed ^ 0xA5A5_4004),
+            crit: ChaCha8Rng::seed_from_u64(master_seed ^ 0xA5A5_5005),
         }
     }
 }
@@ -34,6 +36,7 @@ mod tests {
         let mut b = SeededRngSet::from_seed(42);
 
         let _ = a.room.next_u64();
+        let _ = a.crit.next_u64();
         assert_eq!(a.boon.next_u64(), b.boon.next_u64());
         assert_eq!(a.enemy.next_u64(), b.enemy.next_u64());
     }

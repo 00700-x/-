@@ -52,6 +52,17 @@ impl BoonRarity {
         }
     }
 
+    /// 核心槽换神保底升阶：最高升至极品（Epic），防止反复换神刷出绝品通胀；
+    /// 若原槽位已是绝品则保留绝品不降级。
+    pub fn upgrade_capped_epic(self) -> Self {
+        match self {
+            BoonRarity::Common => BoonRarity::Rare,
+            BoonRarity::Rare => BoonRarity::Epic,
+            BoonRarity::Epic => BoonRarity::Epic,
+            BoonRarity::Heroic => BoonRarity::Heroic,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             BoonRarity::Common => "凡品",
@@ -193,8 +204,8 @@ impl BoonLoadout {
         let replaced = if def.slot.is_core() {
             if let Some(idx) = self.owned.iter().position(|b| b.slot == def.slot) {
                 let old = self.owned.remove(idx);
-                // 替换核心槽位时自动保底并升一级稀有度
-                final_rarity = final_rarity.max(old.rarity.upgrade());
+                // 替换核心槽位时保底升阶，最高止步极品（Epic），防止刷出绝品通胀
+                final_rarity = final_rarity.max(old.rarity.upgrade_capped_epic());
                 Some(old)
             } else {
                 None
