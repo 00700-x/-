@@ -19,10 +19,10 @@
 在 Windows 电脑（已安装 Rust + Visual Studio Build Tools C++ 桌面开发组件）上运行：
 
 ```powershell
-cargo build --release -p game_app
+cargo build --release -p game_app --bin youming-tingbai
 ```
 
-产物位于 `target/release/game_app.exe`，发布时请将仓库根目录的 `assets/` 文件夹一并放在同级目录下。
+产物位于 `target/release/youming-tingbai.exe`，发布时请将仓库根目录的 `assets/` 文件夹一并放在同级目录下。
 
 ### 2. Android (`aarch64-linux-android` APK)
 

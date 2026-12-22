@@ -14,12 +14,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build Windows release binary
-        run: cargo build --release -p game_app
+        run: cargo build --release -p game_app --bin youming-tingbai
       - name: Package Windows ZIP
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/youming-tingbai-windows-x64 | Out-Null
-          Copy-Item target/release/game_app.exe dist/youming-tingbai-windows-x64/youming-tingbai.exe
+          Copy-Item target/release/youming-tingbai.exe dist/youming-tingbai-windows-x64/youming-tingbai.exe
           Copy-Item -Recurse assets dist/youming-tingbai-windows-x64/assets
           Copy-Item README.md dist/youming-tingbai-windows-x64/README.md
           Compress-Archive -Path dist/youming-tingbai-windows-x64/* -DestinationPath dist/youming-tingbai-windows-x64.zip -Force
