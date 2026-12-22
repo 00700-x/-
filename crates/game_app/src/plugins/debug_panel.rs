@@ -165,7 +165,7 @@ fn toggle_debug_keys(
     if keys.just_pressed(KeyCode::F3) {
         if sandbox.0.hex_tree_open {
             sandbox.0.close_hex_tree();
-        } else {
+        } else if !matches!(sandbox.0.state_stack.flow, RunFlow::Hub | RunFlow::Settlement) {
             sandbox.0.open_hex_tree();
         }
     }
@@ -198,7 +198,7 @@ fn draw_hub_overlay(
     let mut start_run = false;
     let mut continue_run = false;
     let mut open_arcana = false;
-    let mut open_hex_tree = false;
+    let mut expand_arcana = false;
     let mut toggle_incense: Option<bool> = None;
     let mut toggle_oath: Option<bool> = None;
 
@@ -212,9 +212,10 @@ fn draw_hub_overlay(
         .show(ctx, |ui| {
             ui.label("岁星轮回仪停摆，游方判官每一次战死都会被拽回后院还魂汤池。");
             ui.label(format!(
-                "累计出巡：{} 次 | 魂归汤池：{} 次 | 人间香火减伤：{:.0}%",
+                "累计出巡：{} 次 | 魂归汤池：{} 次 | 功德香火：{} | 减伤：{:.0}%",
                 sandbox.0.facts.get_counter("runs_count"),
                 sandbox.0.facts.get_counter("death_count"),
+                sandbox.0.meta_settings.merit,
                 sandbox.0.meta_settings.damage_reduction() * 100.0
             ));
             ui.separator();
@@ -249,18 +250,26 @@ fn draw_hub_overlay(
             ui.strong("出巡前筹备：");
             let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
             let cap = sandbox.0.arcana_board.capacity;
-            let star_pts = sandbox.0.hex_tree.star_points;
+            let merit = sandbox.0.meta_settings.merit;
+            let can_expand = cap < game_core::meta::MetaSettings::ARCANA_MAX_CAPACITY
+                && merit >= game_core::meta::MetaSettings::ARCANA_EXPAND_COST;
             ui.horizontal_wrapped(|ui| {
                 if ui.button(format!("命格符盘（神识 {used}/{cap}）")).clicked() {
                     open_arcana = true;
                 }
-                if ui
-                    .button(format!("观星台 · 天机卦象 [F3]（星位 {star_pts}）"))
-                    .clicked()
-                {
-                    open_hex_tree = true;
+                let expand_label = if cap >= game_core::meta::MetaSettings::ARCANA_MAX_CAPACITY {
+                    "神识已满级".to_owned()
+                } else {
+                    format!(
+                        "扩充神识 +1（耗 {} 功德）",
+                        game_core::meta::MetaSettings::ARCANA_EXPAND_COST
+                    )
+                };
+                if ui.add_enabled(can_expand, egui::Button::new(expand_label)).clicked() {
+                    expand_arcana = true;
                 }
             });
+            ui.small("提示：观星台 · 天机卦象星盘为局内星盘，出巡后按 F3 开启。");
 
             let mut incense = sandbox.0.meta_settings.incense_mode_enabled;
             if ui
@@ -272,7 +281,10 @@ fn draw_hub_overlay(
 
             let mut oath = sandbox.0.meta_settings.oath_hard_armor;
             if ui
-                .checkbox(&mut oath, "签署「天劫契 · 重甲」（敌人气血与护甲 +30%）")
+                .checkbox(
+                    &mut oath,
+                    "签署「天劫契 · 重甲」（敌人气血与护甲 +30%，结算功德 +50%）",
+                )
                 .changed()
             {
                 toggle_oath = Some(oath);
@@ -311,8 +323,8 @@ fn draw_hub_overlay(
     if open_arcana {
         sandbox.0.arcana_open = true;
     }
-    if open_hex_tree {
-        sandbox.0.open_hex_tree();
+    if expand_arcana {
+        sandbox.0.expand_arcana_capacity();
     }
     if let Some(en) = toggle_incense {
         sandbox.0.set_incense_mode(en);
