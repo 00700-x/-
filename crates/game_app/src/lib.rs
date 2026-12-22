@@ -35,10 +35,17 @@ impl Default for CoreState {
 }
 
 fn setup(mut commands: Commands, core: Res<CoreState>) {
+    let projection = OrthographicProjection {
+        scaling_mode: bevy::render::camera::ScalingMode::AutoMin {
+            min_width: 1280.0,
+            min_height: 720.0,
+        },
+        ..OrthographicProjection::default_2d()
+    };
     #[cfg(target_os = "android")]
-    commands.spawn((Camera2d, Msaa::Off));
+    commands.spawn((Camera2d, projection, Msaa::Off));
     #[cfg(not(target_os = "android"))]
-    commands.spawn(Camera2d);
+    commands.spawn((Camera2d, projection));
     info!(flow = ?core.stack.flow, "《幽冥停摆》· 双路线（九幽 / 天门）+ 程序化音频启动");
 }
 

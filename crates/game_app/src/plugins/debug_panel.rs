@@ -27,6 +27,7 @@ impl Plugin for DebugPanelPlugin {
                 Update,
                 (
                     ensure_cjk_font,
+                    sync_egui_responsive_style,
                     toggle_debug_keys,
                     draw_hub_overlay,
                     draw_arcana_overlay,
@@ -155,6 +156,90 @@ fn apply_ink_wash_theme(ctx: &egui::Context) {
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.window_margin = egui::Margin::same(12.0);
+    style.wrap_mode = Some(egui::TextWrapMode::Wrap);
+    ctx.set_style(style);
+}
+
+#[derive(Clone, Copy)]
+struct ScreenFit {
+    width: f32,
+    max_height: f32,
+    compact: bool,
+}
+
+/// 根据当前屏幕尺寸计算适配的弹窗宽高，确保任何手机横竖屏都不裁剪溢出
+fn fit_window(ctx: &egui::Context, ideal_width: f32, max_height_ratio: f32) -> ScreenFit {
+    let rect = ctx.screen_rect();
+    let compact = rect.height() < 540.0 || rect.width() < 960.0;
+    let margin_x = if compact { 28.0 } else { 40.0 };
+    let margin_y = if compact { 20.0 } else { 48.0 };
+    let width = (rect.width() - margin_x).clamp(240.0, ideal_width);
+    let max_height = ((rect.height() - margin_y) * max_height_ratio).max(160.0);
+    ScreenFit {
+        width,
+        max_height,
+        compact,
+    }
+}
+
+/// 动态适配移动端 / 紧凑屏幕的 egui 间距与字号
+fn sync_egui_responsive_style(mut contexts: EguiContexts, mut last_compact: Local<Option<bool>>) {
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
+    let rect = ctx.screen_rect();
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let compact = rect.height() < 540.0 || rect.width() < 960.0;
+    if *last_compact == Some(compact) {
+        return;
+    }
+    *last_compact = Some(compact);
+
+    let mut style = (*ctx.style()).clone();
+    style.wrap_mode = Some(egui::TextWrapMode::Wrap);
+    if compact {
+        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        style.spacing.button_padding = egui::vec2(8.0, 5.0);
+        style.spacing.window_margin = egui::Margin::symmetric(10.0, 8.0);
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::new(13.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::new(13.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::new(15.5, egui::FontFamily::Proportional),
+        );
+    } else {
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.window_margin = egui::Margin::same(12.0);
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::new(14.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::new(14.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::new(12.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::new(18.0, egui::FontFamily::Proportional),
+        );
+    }
     ctx.set_style(style);
 }
 
@@ -216,118 +301,139 @@ fn draw_hub_overlay(
     let mut toggle_oath: Option<bool> = None;
 
     let has_run_save = save_paths.pending_run_save.is_some();
+    let fit = fit_window(ctx, 560.0, 0.94);
 
     egui::Window::new("忘川茶肆 · 往生渡 (Hub)")
         .collapsible(false)
         .resizable(false)
+        .constrain(true)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .default_width(500.0)
+        .default_width(fit.width)
+        .max_width(fit.width)
+        .max_height(fit.max_height)
         .show(ctx, |ui| {
-            ui.label("岁星轮回仪停摆，游方判官每一次战死都会被拽回后院还魂汤池。");
-            ui.label(format!(
-                "累计出巡：{} 次 | 魂归汤池：{} 次 | 功德香火：{} | 减伤：{:.0}%",
-                sandbox.0.facts.get_counter("runs_count"),
-                sandbox.0.facts.get_counter("death_count"),
-                sandbox.0.meta_settings.merit,
-                sandbox.0.meta_settings.damage_reduction() * 100.0
-            ));
-            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt("hub_scroll")
+                .max_height((fit.max_height - 38.0).max(120.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label("岁星轮回仪停摆，游方判官每一次战死都会被拽回后院还魂汤池。");
+                    ui.label(format!(
+                        "累计出巡：{} 次 | 魂归汤池：{} 次 | 功德香火：{} | 减伤：{:.0}%",
+                        sandbox.0.facts.get_counter("runs_count"),
+                        sandbox.0.facts.get_counter("death_count"),
+                        sandbox.0.meta_settings.merit,
+                        sandbox.0.meta_settings.damage_reduction() * 100.0
+                    ));
+                    ui.separator();
 
-            ui.strong("茶肆常驻人物（优先级剧情对话）：");
-            ui.horizontal_wrapped(|ui| {
-                for (id, name) in HUB_NPCS {
-                    if ui.button(format!("与「{name}」交谈")).clicked() {
-                        talk_npc = Some(*id);
-                    }
-                }
-            });
+                    ui.strong("茶肆常驻人物（优先级剧情对话）：");
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, name) in HUB_NPCS {
+                            if ui.button(format!("与「{name}」交谈")).clicked() {
+                                talk_npc = Some(*id);
+                            }
+                        }
+                    });
 
-            ui.separator();
-            ui.strong("欧冶子炉台（切换法器与器灵）：");
-            let mut chosen_weapon: Option<WeaponAspectId> = None;
-            ui.horizontal_wrapped(|ui| {
-                for &w in WeaponAspectId::ALL {
-                    let selected = sandbox.0.weapon_aspect == w;
+                    ui.separator();
+                    ui.strong("欧冶子炉台（切换法器与器灵）：");
+                    let mut chosen_weapon: Option<WeaponAspectId> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for &w in WeaponAspectId::ALL {
+                            let selected = sandbox.0.weapon_aspect == w;
+                            if ui
+                                .selectable_label(selected, w.display_name())
+                                .on_hover_text(w.summary())
+                                .clicked()
+                            {
+                                chosen_weapon = Some(w);
+                            }
+                        }
+                    });
+                    ui.small(sandbox.0.weapon_aspect.summary());
+
+                    ui.separator();
+                    ui.strong("出巡前筹备：");
+                    let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
+                    let cap = sandbox.0.arcana_board.capacity;
+                    let merit = sandbox.0.meta_settings.merit;
+                    let can_expand = cap < game_core::meta::MetaSettings::ARCANA_MAX_CAPACITY
+                        && merit >= game_core::meta::MetaSettings::ARCANA_EXPAND_COST;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(format!("命格符盘（神识 {used}/{cap}）")).clicked() {
+                            open_arcana = true;
+                        }
+                        let expand_label =
+                            if cap >= game_core::meta::MetaSettings::ARCANA_MAX_CAPACITY {
+                                "神识已满级".to_owned()
+                            } else {
+                                format!(
+                                    "扩充神识 +1（耗 {} 功德）",
+                                    game_core::meta::MetaSettings::ARCANA_EXPAND_COST
+                                )
+                            };
+                        if ui
+                            .add_enabled(can_expand, egui::Button::new(expand_label))
+                            .clicked()
+                        {
+                            expand_arcana = true;
+                        }
+                    });
+                    ui.small("提示：观星台 · 天机卦象星盘为局内星盘，出巡后可按 F3 或点右上角 STAR 开启。");
+
+                    let mut incense = sandbox.0.meta_settings.incense_mode_enabled;
                     if ui
-                        .selectable_label(selected, w.display_name())
-                        .on_hover_text(w.summary())
-                        .clicked()
+                        .checkbox(
+                            &mut incense,
+                            "开启「人间香火」（每次战死 +2% 永久减伤，上限 80%）",
+                        )
+                        .changed()
                     {
-                        chosen_weapon = Some(w);
+                        toggle_incense = Some(incense);
                     }
-                }
-            });
-            ui.small(sandbox.0.weapon_aspect.summary());
 
-            ui.separator();
-            ui.strong("出巡前筹备：");
-            let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
-            let cap = sandbox.0.arcana_board.capacity;
-            let merit = sandbox.0.meta_settings.merit;
-            let can_expand = cap < game_core::meta::MetaSettings::ARCANA_MAX_CAPACITY
-                && merit >= game_core::meta::MetaSettings::ARCANA_EXPAND_COST;
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(format!("命格符盘（神识 {used}/{cap}）")).clicked() {
-                    open_arcana = true;
-                }
-                let expand_label = if cap >= game_core::meta::MetaSettings::ARCANA_MAX_CAPACITY {
-                    "神识已满级".to_owned()
-                } else {
-                    format!(
-                        "扩充神识 +1（耗 {} 功德）",
-                        game_core::meta::MetaSettings::ARCANA_EXPAND_COST
-                    )
-                };
-                if ui.add_enabled(can_expand, egui::Button::new(expand_label)).clicked() {
-                    expand_arcana = true;
-                }
-            });
-            ui.small("提示：观星台 · 天机卦象星盘为局内星盘，出巡后按 F3 开启。");
-
-            let mut incense = sandbox.0.meta_settings.incense_mode_enabled;
-            if ui
-                .checkbox(&mut incense, "开启「人间香火」（每次战死 +2% 永久减伤，上限 80%）")
-                .changed()
-            {
-                toggle_incense = Some(incense);
-            }
-
-            let mut oath = sandbox.0.meta_settings.oath_hard_armor;
-            if ui
-                .checkbox(
-                    &mut oath,
-                    "签署「天劫契 · 重甲」（敌人气血与护甲 +30%，结算功德 +50%）",
-                )
-                .changed()
-            {
-                toggle_oath = Some(oath);
-            }
-
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("启程 · 下行闯九幽（鬼市灯街）").clicked() {
-                    sandbox.0.selected_route = game_core::room::layout::RouteId::Underworld;
-                    start_run = true;
-                }
-                if ui.button("启程 · 上行登天门（纸扎荒村）").clicked() {
-                    sandbox.0.selected_route = game_core::room::layout::RouteId::HeavenGate;
-                    start_run = true;
-                }
-                if has_run_save {
-                    let resume_label = save_paths
-                        .pending_run_save
-                        .as_ref()
-                        .map(|s| format!("断点续玩 · {} 第{}室", s.biome.display_name(), s.depth))
-                        .unwrap_or_else(|| "断点续玩 (save_run.ron)".into());
-                    if ui.button(resume_label).clicked() {
-                        continue_run = true;
+                    let mut oath = sandbox.0.meta_settings.oath_hard_armor;
+                    if ui
+                        .checkbox(
+                            &mut oath,
+                            "签署「天劫契 · 重甲」（敌人气血与护甲 +30%，结算功德 +50%）",
+                        )
+                        .changed()
+                    {
+                        toggle_oath = Some(oath);
                     }
-                }
-            });
 
-            if let Some(w) = chosen_weapon {
-                sandbox.0.set_weapon_aspect(w);
-            }
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("启程 · 下行闯九幽（鬼市灯街）").clicked() {
+                            sandbox.0.selected_route =
+                                game_core::room::layout::RouteId::Underworld;
+                            start_run = true;
+                        }
+                        if ui.button("启程 · 上行登天门（纸扎荒村）").clicked() {
+                            sandbox.0.selected_route =
+                                game_core::room::layout::RouteId::HeavenGate;
+                            start_run = true;
+                        }
+                        if has_run_save {
+                            let resume_label = save_paths
+                                .pending_run_save
+                                .as_ref()
+                                .map(|s| {
+                                    format!("断点续玩 · {} 第{}室", s.biome.display_name(), s.depth)
+                                })
+                                .unwrap_or_else(|| "断点续玩 (save_run.ron)".into());
+                            if ui.button(resume_label).clicked() {
+                                continue_run = true;
+                            }
+                        }
+                    });
+
+                    if let Some(w) = chosen_weapon {
+                        sandbox.0.set_weapon_aspect(w);
+                    }
+                });
         });
 
     if let Some(npc) = talk_npc {
@@ -369,32 +475,42 @@ fn draw_arcana_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRe
     let used = sandbox.0.arcana_board.used_capacity(&sandbox.0.arcana_catalog);
     let cap = sandbox.0.arcana_board.capacity;
 
+    let fit = fit_window(ctx, 480.0, 0.92);
     egui::Window::new(format!("命格符盘（神识 {used}/{cap}）"))
         .collapsible(false)
         .resizable(false)
+        .constrain(true)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .default_width(440.0)
+        .default_width(fit.width)
+        .max_width(fit.width)
+        .max_height(fit.max_height)
         .show(ctx, |ui| {
             ui.small("受神识容量上限限制，请取舍最契合本局打法的符箓。");
             ui.separator();
-            for card in &sandbox.0.arcana_catalog {
-                let eq = sandbox.0.arcana_board.is_equipped(&card.id);
-                ui.horizontal(|ui| {
-                    let prefix = if eq { "●" } else { "○" };
-                    ui.vertical(|ui| {
-                        ui.strong(format!("{prefix} {}（神识 {}）", card.name, card.cost));
-                        ui.small(&card.desc);
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let btn = if eq { "卸下" } else { "镶嵌" };
-                        let can_equip = eq || used + card.cost <= cap;
-                        if ui.add_enabled(can_equip, egui::Button::new(btn)).clicked() {
-                            toggle_id = Some(card.id.clone());
-                        }
-                    });
+            egui::ScrollArea::vertical()
+                .id_salt("arcana_scroll")
+                .max_height((fit.max_height - 96.0).max(100.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for card in &sandbox.0.arcana_catalog {
+                        let eq = sandbox.0.arcana_board.is_equipped(&card.id);
+                        ui.horizontal(|ui| {
+                            let prefix = if eq { "●" } else { "○" };
+                            ui.vertical(|ui| {
+                                ui.strong(format!("{prefix} {}（神识 {}）", card.name, card.cost));
+                                ui.small(&card.desc);
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = if eq { "卸下" } else { "镶嵌" };
+                                let can_equip = eq || used + card.cost <= cap;
+                                if ui.add_enabled(can_equip, egui::Button::new(btn)).clicked() {
+                                    toggle_id = Some(card.id.clone());
+                                }
+                            });
+                        });
+                        ui.separator();
+                    }
                 });
-                ui.separator();
-            }
             if ui.button("完成并返回茶肆").clicked() {
                 close = true;
             }
@@ -420,56 +536,69 @@ fn draw_hex_tree_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandbox
     let mut unlock_id: Option<String> = None;
     let mut close = false;
     let pts = sandbox.0.hex_tree.star_points;
+    let fit = fit_window(ctx, 500.0, 0.92);
 
     egui::Window::new(format!("观星台 · 天机卦象（星位点：{pts}）"))
         .collapsible(false)
         .resizable(false)
+        .constrain(true)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .default_width(480.0)
+        .default_width(fit.width)
+        .max_width(fit.width)
+        .max_height(fit.max_height)
         .show(ctx, |ui| {
             ui.small("斩灭精英或首领可获星位点，用来点亮「镇山大印」星盘分支。");
             ui.separator();
-            for node in &sandbox.0.hex_catalog {
-                let unlocked = sandbox.0.hex_tree.is_unlocked(&node.id);
-                let can_unlock = sandbox.0.hex_tree.can_unlock(node);
-                let req_text = if node.requires_any.is_empty() {
-                    "根节点（无前置）".to_owned()
-                } else {
-                    let names: Vec<String> = node
-                        .requires_any
-                        .iter()
-                        .map(|rid| {
-                            sandbox
-                                .0
-                                .hex_catalog
+            egui::ScrollArea::vertical()
+                .id_salt("hex_tree_scroll")
+                .max_height((fit.max_height - 96.0).max(100.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for node in &sandbox.0.hex_catalog {
+                        let unlocked = sandbox.0.hex_tree.is_unlocked(&node.id);
+                        let can_unlock = sandbox.0.hex_tree.can_unlock(node);
+                        let req_text = if node.requires_any.is_empty() {
+                            "根节点（无前置）".to_owned()
+                        } else {
+                            let names: Vec<String> = node
+                                .requires_any
                                 .iter()
-                                .find(|n| n.id == *rid)
-                                .map(|n| n.name.clone())
-                                .unwrap_or_else(|| rid.clone())
-                        })
-                        .collect();
-                    format!("前置（任一）：{}", names.join(" / "))
-                };
-                ui.horizontal(|ui| {
-                    let prefix = if unlocked { "★" } else { "☆" };
-                    ui.vertical(|ui| {
-                        ui.strong(format!("{prefix} {}（消耗 {} 星位）", node.name, node.cost));
-                        ui.small(&node.desc);
-                        ui.small(req_text);
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if unlocked {
-                            ui.label("已点亮");
-                        } else if ui
-                            .add_enabled(can_unlock, egui::Button::new("点亮星位"))
-                            .clicked()
-                        {
-                            unlock_id = Some(node.id.clone());
-                        }
-                    });
+                                .map(|rid| {
+                                    sandbox
+                                        .0
+                                        .hex_catalog
+                                        .iter()
+                                        .find(|n| n.id == *rid)
+                                        .map(|n| n.name.clone())
+                                        .unwrap_or_else(|| rid.clone())
+                                })
+                                .collect();
+                            format!("前置（任一）：{}", names.join(" / "))
+                        };
+                        ui.horizontal(|ui| {
+                            let prefix = if unlocked { "★" } else { "☆" };
+                            ui.vertical(|ui| {
+                                ui.strong(format!(
+                                    "{prefix} {}（消耗 {} 星位）",
+                                    node.name, node.cost
+                                ));
+                                ui.small(&node.desc);
+                                ui.small(req_text);
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if unlocked {
+                                    ui.label("已点亮");
+                                } else if ui
+                                    .add_enabled(can_unlock, egui::Button::new("点亮星位"))
+                                    .clicked()
+                                {
+                                    unlock_id = Some(node.id.clone());
+                                }
+                            });
+                        });
+                        ui.separator();
+                    }
                 });
-                ui.separator();
-            }
             if ui.button("收起星盘 [F3]").clicked() {
                 close = true;
             }
@@ -497,12 +626,21 @@ fn draw_build_overlay(
         return;
     };
     let mut close = false;
+    let fit = fit_window(ctx, 400.0, 0.88);
+    let (anchor, offset) = if fit.compact {
+        (egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+    } else {
+        (egui::Align2::LEFT_TOP, egui::vec2(18.0, 96.0))
+    };
 
     egui::Window::new("当前构筑 · 神敕总览 (Tab)")
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::LEFT_TOP, egui::vec2(18.0, 96.0))
-        .default_width(360.0)
+        .constrain(true)
+        .anchor(anchor, offset)
+        .default_width(fit.width)
+        .max_width(fit.width)
+        .max_height(fit.max_height)
         .show(ctx, |ui| {
             ui.label(format!(
                 "{} · {}（第 {}/{} 室）",
@@ -530,7 +668,7 @@ fn draw_build_overlay(
             } else {
                 egui::ScrollArea::vertical()
                     .id_salt("build_boons_scroll")
-                    .max_height(210.0)
+                    .max_height((fit.max_height - 190.0).clamp(80.0, 210.0))
                     .show(ui, |ui| {
                         for owned in &sandbox.0.boons.owned {
                             let def = sandbox.0.catalog.iter().find(|d| d.id == owned.id);
@@ -592,16 +730,29 @@ fn draw_dialogue_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandbox
     };
     let mut advance = false;
     let is_last = idx + 1 >= entry.lines.len();
+    let fit = fit_window(ctx, 680.0, 0.52);
+    let bottom_offset = if fit.compact { -12.0 } else { -36.0 };
 
     egui::Window::new(format!("{speaker}  ({}/{})", idx + 1, entry.lines.len()))
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -40.0))
-        .default_width(680.0)
+        .constrain(true)
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, bottom_offset))
+        .default_width(fit.width)
+        .max_width(fit.width)
+        .max_height(fit.max_height)
         .show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(text).size(16.0));
-            ui.add_space(10.0);
+            egui::ScrollArea::vertical()
+                .id_salt("dialogue_scroll")
+                .max_height((fit.max_height - 76.0).max(60.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(text).size(if fit.compact { 14.0 } else { 16.0 }),
+                    );
+                    ui.add_space(6.0);
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(if is_last { "结束对话 [Space]" } else { "继续 [Space]" })
@@ -630,15 +781,22 @@ fn draw_door_bar(mut contexts: EguiContexts, mut sandbox: ResMut<SandboxRes>) {
     };
     let mut chosen: Option<usize> = None;
     let mut do_reroll = false;
+    let fit = fit_window(ctx, 620.0, 0.35);
 
     egui::Window::new("出口房门预告")
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 14.0))
+        .constrain(true)
+        .anchor(
+            egui::Align2::CENTER_TOP,
+            egui::vec2(0.0, if fit.compact { 8.0 } else { 14.0 }),
+        )
+        .max_width(fit.width)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for d in &sandbox.0.doors {
-                    let text = format!("[{}] {} ({})", d.index + 1, d.reward.label(), d.next_kind.label());
+                    let text =
+                        format!("[{}] {} ({})", d.index + 1, d.reward.label(), d.next_kind.label());
                     if ui.button(text).clicked() {
                         chosen = Some(d.index);
                     }
@@ -673,34 +831,51 @@ fn draw_shop_or_npc_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sand
     match sandbox.0.state_stack.flow {
         RunFlow::RoomShop => {
             let mut buy_idx: Option<usize> = None;
+            let fit = fit_window(ctx, 440.0, 0.88);
             egui::Window::new("鬼市货摊 · 香火交易")
                 .collapsible(false)
                 .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 20.0))
-                .default_width(420.0)
+                .constrain(true)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 12.0))
+                .default_width(fit.width)
+                .max_width(fit.width)
+                .max_height(fit.max_height)
                 .show(ctx, |ui| {
                     ui.label(format!("当前香火钱：{}", sandbox.0.coins));
                     ui.separator();
-                    for (i, offer) in sandbox.0.shop_offers.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.strong(offer.name);
-                                ui.small(offer.desc);
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let enabled = !offer.sold && sandbox.0.coins >= offer.cost;
-                                let label = if offer.sold {
-                                    "已售罄".into()
-                                } else {
-                                    format!("购买 ({})", offer.cost)
-                                };
-                                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                                    buy_idx = Some(i);
-                                }
-                            });
+                    egui::ScrollArea::vertical()
+                        .id_salt("shop_scroll")
+                        .max_height((fit.max_height - 92.0).max(100.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (i, offer) in sandbox.0.shop_offers.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.strong(offer.name);
+                                        ui.small(offer.desc);
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let enabled =
+                                                !offer.sold && sandbox.0.coins >= offer.cost;
+                                            let label = if offer.sold {
+                                                "已售罄".into()
+                                            } else {
+                                                format!("购买 ({})", offer.cost)
+                                            };
+                                            if ui
+                                                .add_enabled(enabled, egui::Button::new(label))
+                                                .clicked()
+                                            {
+                                                buy_idx = Some(i);
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.separator();
+                            }
                         });
-                        ui.separator();
-                    }
                     ui.small("提示：购买盲盒将嵌套弹出三选一，选完自动回到商店。");
                 });
             if let Some(i) = buy_idx {
@@ -709,11 +884,15 @@ fn draw_shop_or_npc_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sand
         }
         RunFlow::RoomNpc if !sandbox.0.npc_resolved => {
             let mut choice: Option<bool> = None;
+            let fit = fit_window(ctx, 420.0, 0.80);
             egui::Window::new("忘川茶棚 · 奇遇")
                 .collapsible(false)
                 .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 20.0))
-                .default_width(400.0)
+                .constrain(true)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 12.0))
+                .default_width(fit.width)
+                .max_width(fit.width)
+                .max_height(fit.max_height)
                 .show(ctx, |ui| {
                     ui.label("茶棚掌柜悄悄递来两样物件：");
                     ui.add_space(6.0);
@@ -743,48 +922,58 @@ fn draw_boon_draft_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
     let mut picked: Option<usize> = None;
     let mut do_reroll = false;
     let mut do_skip = false;
+    let fit = fit_window(ctx, 560.0, 0.92);
 
     egui::Window::new("香火符箓 · 诸神敕令 (Boon Draft)")
         .collapsible(false)
         .resizable(false)
+        .constrain(true)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .default_width(560.0)
+        .default_width(fit.width)
+        .max_width(fit.width)
+        .max_height(fit.max_height)
         .show(ctx, |ui| {
             ui.label("请神降灵——选择一道神敕借入本局判官笔：");
-            ui.add_space(8.0);
+            ui.add_space(4.0);
 
-            for (idx, opt) in sandbox.0.draft_options.iter().enumerate() {
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(format!("[{}] {}", opt.rarity.label(), opt.boon.name));
-                        let god_label = match opt.boon.god.as_str() {
-                            "thunder" => "雷部天尊",
-                            "stove" => "司灶神君",
-                            "dragon" => "四海龙君",
-                            "wood" => "山鬼·句芒",
-                            "moon" => "太阴星君",
-                            "earth" => "后土娘娘",
-                            "duo" => "双重神敕 / 共鸣",
-                            _ => &opt.boon.god,
-                        };
-                        ui.label(format!("({god_label} · {:?})", opt.boon.slot));
-                    });
-                    ui.label(&opt.boon.summary);
-                    if let Some(old) = &opt.replaces_existing {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(195, 65, 45),
-                            format!("替换槽位：{old}（自动升阶稀有度）"),
-                        );
-                    }
-                    if ui.button("领受此敕").clicked() {
-                        picked = Some(idx);
+            egui::ScrollArea::vertical()
+                .id_salt("boon_draft_scroll")
+                .max_height((fit.max_height - 104.0).max(110.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (idx, opt) in sandbox.0.draft_options.iter().enumerate() {
+                        ui.group(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(format!("[{}] {}", opt.rarity.label(), opt.boon.name));
+                                let god_label = match opt.boon.god.as_str() {
+                                    "thunder" => "雷部天尊",
+                                    "stove" => "司灶神君",
+                                    "dragon" => "四海龙君",
+                                    "wood" => "山鬼·句芒",
+                                    "moon" => "太阴星君",
+                                    "earth" => "后土娘娘",
+                                    "duo" => "双重神敕 / 共鸣",
+                                    _ => &opt.boon.god,
+                                };
+                                ui.label(format!("({god_label} · {:?})", opt.boon.slot));
+                            });
+                            ui.label(&opt.boon.summary);
+                            if let Some(old) = &opt.replaces_existing {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(195, 65, 45),
+                                    format!("替换槽位：{old}（自动升阶稀有度）"),
+                                );
+                            }
+                            if ui.button("领受此敕").clicked() {
+                                picked = Some(idx);
+                            }
+                        });
+                        ui.add_space(4.0);
                     }
                 });
-                ui.add_space(4.0);
-            }
 
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let rerolls = sandbox.0.rerolls_left;
                 if ui
                     .add_enabled(rerolls > 0, egui::Button::new(format!("起卦重随 ({rerolls})")))
@@ -817,6 +1006,7 @@ fn draw_settlement_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
     };
     let mut go_hub = false;
     let mut restart = false;
+    let fit = fit_window(ctx, 460.0, 0.90);
 
     egui::Window::new(if sandbox.0.settlement_victory {
         "通关结算 · 鬼市已平"
@@ -825,44 +1015,53 @@ fn draw_settlement_overlay(mut contexts: EguiContexts, mut sandbox: ResMut<Sandb
     })
     .collapsible(false)
     .resizable(false)
+    .constrain(true)
     .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-    .default_width(430.0)
+    .default_width(fit.width)
+    .max_width(fit.width)
+    .max_height(fit.max_height)
     .show(ctx, |ui| {
-        ui.label(&sandbox.0.settlement_reason);
-        ui.separator();
-        ui.label(format!(
-            "路线：{} · {}（第 {}/{} 室）",
-            sandbox.0.selected_route.display_name(),
-            sandbox.0.director.biome.display_name(),
-            sandbox.0.director.depth,
-            sandbox.0.director.total_rooms
-        ));
-        ui.label(format!(
-            "法器：{} | 星盘已点亮：{}/{}",
-            sandbox.0.weapon_aspect.display_name(),
-            sandbox.0.hex_tree.unlocked.len(),
-            sandbox.0.hex_catalog.len()
-        ));
-        ui.label(format!(
-            "斩杀数：{} | 神敕数：{} | 香火钱：{}",
-            sandbox.0.kills,
-            sandbox.0.boons.owned.len(),
-            sandbox.0.coins
-        ));
-        ui.label(format!(
-            "累计局数：{} | 死亡次数：{}",
-            sandbox.0.facts.get_counter("runs_count"),
-            sandbox.0.facts.get_counter("death_count")
-        ));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("返回忘川茶肆（触发死后剧情）").clicked() {
-                go_hub = true;
-            }
-            if ui.button("直接再来一局").clicked() {
-                restart = true;
-            }
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("settlement_scroll")
+            .max_height((fit.max_height - 40.0).max(120.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.label(&sandbox.0.settlement_reason);
+                ui.separator();
+                ui.label(format!(
+                    "路线：{} · {}（第 {}/{} 室）",
+                    sandbox.0.selected_route.display_name(),
+                    sandbox.0.director.biome.display_name(),
+                    sandbox.0.director.depth,
+                    sandbox.0.director.total_rooms
+                ));
+                ui.label(format!(
+                    "法器：{} | 星盘已点亮：{}/{}",
+                    sandbox.0.weapon_aspect.display_name(),
+                    sandbox.0.hex_tree.unlocked.len(),
+                    sandbox.0.hex_catalog.len()
+                ));
+                ui.label(format!(
+                    "斩杀数：{} | 神敕数：{} | 香火钱：{}",
+                    sandbox.0.kills,
+                    sandbox.0.boons.owned.len(),
+                    sandbox.0.coins
+                ));
+                ui.label(format!(
+                    "累计局数：{} | 死亡次数：{}",
+                    sandbox.0.facts.get_counter("runs_count"),
+                    sandbox.0.facts.get_counter("death_count")
+                ));
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("返回忘川茶肆（触发死后剧情）").clicked() {
+                        go_hub = true;
+                    }
+                    if ui.button("直接再来一局").clicked() {
+                        restart = true;
+                    }
+                });
+            });
     });
 
     if go_hub {
@@ -885,9 +1084,13 @@ fn draw_debug_panel(
     let Some(ctx) = contexts.try_ctx_mut() else {
         return;
     };
+    let fit = fit_window(ctx, 370.0, 0.90);
     egui::Window::new("幽冥调试台 (F1)")
-        .default_width(370.0)
-        .default_pos(egui::pos2(880.0, 20.0))
+        .constrain(true)
+        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
+        .default_width(fit.width)
+        .max_width(fit.width)
+        .max_height(fit.max_height)
         .show(ctx, |ui| {
             ui.heading("快捷控制 & 跳房");
             ui.checkbox(&mut sandbox.0.god_mode, "不灭阴籍（锁血）");
