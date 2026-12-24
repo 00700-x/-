@@ -49,6 +49,19 @@ pub fn mark_seen(facts: &mut WorldFacts, entry: &DialogueEntry) {
     }
 }
 
+/// 判定该 NPC 是否有尚未读过的一次性高优剧情对话（用于茶肆人物头顶 `!` 叹号提示）
+pub fn has_unread_priority(npc: &str, facts: &WorldFacts, entries: &[DialogueEntry]) -> bool {
+    entries.iter().any(|e| {
+        e.npc == npc
+            && e.once
+            && !facts.seen_dialogues.contains(&e.id)
+            && e.required_flags.iter().all(|f| facts.has_flag(f))
+            && e.min_counters
+                .iter()
+                .all(|(k, min)| facts.get_counter(k) >= *min)
+    })
+}
+
 /// 忘川茶肆常驻 NPC 列表
 pub const HUB_NPCS: &[(&str, &str)] = &[
     ("mengpo", "孟婆"),

@@ -88,6 +88,78 @@ pub trait WeaponBehavior: Send + Sync {
     fn attack2(&self) -> StrikeSpec;
     fn attack3(&self) -> StrikeSpec;
     fn special(&self) -> StrikeSpec;
+    /// 冲刺攻击（Dash-Strike）：略宽、偏快、自带突进余势
+    fn dash_strike(&self) -> StrikeSpec {
+        let a1 = self.attack1();
+        StrikeSpec {
+            range: a1.range + 22.0,
+            min_dot: (a1.min_dot - 0.25).max(-0.5),
+            base_damage: a1.base_damage * 1.18,
+            knockback: a1.knockback * 0.85,
+            heavy: false,
+        }
+    }
+}
+
+/// 欧冶神锤（对标哈迪斯「代达罗斯之锤」）：单局内改变武器招式形态与打法节奏
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WeaponHammerId {
+    /// 疾影双斩：冲刺攻击伤害 +65%，攻击范围 +34
+    SwiftDashStrike,
+    /// 裂空墨浪：第三段重击与冲刺攻击额外挥出一道穿透全场的墨刃剑气
+    InkWaveFinisher,
+    /// 回风连诀：特技范围 +35%，命中后额外追击一次 55% 回响斩
+    TwinSpecial,
+    /// 背刺绝杀：背刺增伤由 +50% 跃升至 +115%
+    RuthlessBackstab,
+    /// 蓄势破甲：Ω 蓄力速度 +40%，对护甲额外 +55% 破甲伤
+    RapidOmega,
+    /// 行云流水：冲刺充能上限 +1（可连续三段闪避），充能冷却 -25%
+    PhantomStep,
+}
+
+impl WeaponHammerId {
+    pub const ALL: &'static [WeaponHammerId] = &[
+        WeaponHammerId::SwiftDashStrike,
+        WeaponHammerId::InkWaveFinisher,
+        WeaponHammerId::TwinSpecial,
+        WeaponHammerId::RuthlessBackstab,
+        WeaponHammerId::RapidOmega,
+        WeaponHammerId::PhantomStep,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            WeaponHammerId::SwiftDashStrike => "疾影双斩",
+            WeaponHammerId::InkWaveFinisher => "裂空墨浪",
+            WeaponHammerId::TwinSpecial => "回风连诀",
+            WeaponHammerId::RuthlessBackstab => "背刺绝杀",
+            WeaponHammerId::RapidOmega => "蓄势破甲",
+            WeaponHammerId::PhantomStep => "行云流水",
+        }
+    }
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            WeaponHammerId::SwiftDashStrike => "冲刺斩",
+            WeaponHammerId::InkWaveFinisher => "剑气波",
+            WeaponHammerId::TwinSpecial => "连诀",
+            WeaponHammerId::RuthlessBackstab => "背刺",
+            WeaponHammerId::RapidOmega => "Ω破甲",
+            WeaponHammerId::PhantomStep => "三段闪",
+        }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            WeaponHammerId::SwiftDashStrike => "冲刺攻击（Dash-Strike）伤害 +65%，斩击范围扩大 34px",
+            WeaponHammerId::InkWaveFinisher => "普攻第三段与冲刺攻击释放穿透全场的墨刃剑气波",
+            WeaponHammerId::TwinSpecial => "特技范围 +35%，命中敌人后追加一次 55% 回响连斩",
+            WeaponHammerId::RuthlessBackstab => "从敌人背后攻击时，背刺伤害倍率由 +50% 提升至 +115%",
+            WeaponHammerId::RapidOmega => "Ω 蓄力速度提升 40%，且 Ω 招式对护甲伤害额外 +55%",
+            WeaponHammerId::PhantomStep => "闪避充能上限 +1（支持连续三段冲刺），闪避回复提速 25%",
+        }
+    }
 }
 
 pub struct CuiBrushBehavior;

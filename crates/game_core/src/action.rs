@@ -9,6 +9,7 @@ pub enum ActionInput {
     Dash,
     OmegaAttack,
     OmegaSpecial,
+    OmegaCast,
     Hex,
 }
 
@@ -18,7 +19,7 @@ impl ActionInput {
         match self {
             ActionInput::Dash => 6,
             ActionInput::Hex => 5,
-            ActionInput::OmegaAttack | ActionInput::OmegaSpecial => 4,
+            ActionInput::OmegaAttack | ActionInput::OmegaSpecial | ActionInput::OmegaCast => 4,
             ActionInput::Cast => 3,
             ActionInput::Special => 2,
             ActionInput::Attack => 1,
@@ -76,8 +77,11 @@ pub enum ActionKind {
     Attack1,
     Attack2,
     Attack3,
+    /// 哈迪斯标志性「冲刺攻击」：闪避中或闪避后瞬间接普攻触发，起手极快且自带突进宽斩
+    DashStrike,
     Special,
     Cast,
+    OmegaCast,
     Dash,
     OmegaAttack,
     OmegaSpecial,
@@ -151,6 +155,14 @@ impl ActionFrameData {
                 combo_cancel_from: 20,
                 iframe_range: None,
             },
+            ActionKind::DashStrike => Self {
+                startup: 2,
+                active: 6,
+                recovery: 10,
+                dash_cancel_from: 7,
+                combo_cancel_from: 10,
+                iframe_range: Some((0, 4)),
+            },
             ActionKind::Special => Self {
                 startup: 6,
                 active: 8,
@@ -160,11 +172,19 @@ impl ActionFrameData {
                 iframe_range: None,
             },
             ActionKind::Cast => Self {
-                startup: 4,
+                startup: 3,
                 active: 4,
-                recovery: 10,
-                dash_cancel_from: 5,
-                combo_cancel_from: 11,
+                recovery: 9,
+                dash_cancel_from: 4,
+                combo_cancel_from: 10,
+                iframe_range: None,
+            },
+            ActionKind::OmegaCast => Self {
+                startup: 4,
+                active: 5,
+                recovery: 11,
+                dash_cancel_from: 6,
+                combo_cancel_from: 12,
                 iframe_range: None,
             },
             ActionKind::Dash => Self {
@@ -172,7 +192,7 @@ impl ActionFrameData {
                 active: 11,
                 recovery: 4,
                 dash_cancel_from: 15,
-                combo_cancel_from: 9,
+                combo_cancel_from: 8,
                 iframe_range: Some((0, 12)), // 约 200ms 无敌帧
             },
             ActionKind::OmegaAttack => Self {
@@ -209,10 +229,14 @@ pub fn can_cancel(current: ActionKind, frame: u16, next: ActionInput) -> bool {
     match next {
         ActionInput::Dash => frame >= data.dash_cancel_from,
         ActionInput::Hex => current != ActionKind::Hex && frame >= data.dash_cancel_from,
+        // 冲刺中第 3 帧起即可无缝取消进入「冲刺攻击」(Dash-Strike)
+        ActionInput::Attack if current == ActionKind::Dash => frame >= 3,
         ActionInput::Attack | ActionInput::Special | ActionInput::Cast => {
             frame >= data.combo_cancel_from
         }
-        ActionInput::OmegaAttack | ActionInput::OmegaSpecial => frame >= data.combo_cancel_from,
+        ActionInput::OmegaAttack | ActionInput::OmegaSpecial | ActionInput::OmegaCast => {
+            frame >= data.combo_cancel_from
+        }
     }
 }
 

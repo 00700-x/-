@@ -159,7 +159,13 @@ impl RunDirector {
             vec![DoorReward::BoonThunder, DoorReward::BoonStove]
         };
         let mut pool = boon_rewards;
-        pool.extend([DoorReward::IncenseCoin, DoorReward::HealTea]);
+        pool.extend([
+            DoorReward::CentaurHeart,
+            DoorReward::PomOfPower,
+            DoorReward::DaedalusHammer,
+            DoorReward::IncenseCoin,
+            DoorReward::HealTea,
+        ]);
 
         // 避免连续出现同质奖励
         if let Some(last) = self.last_reward {

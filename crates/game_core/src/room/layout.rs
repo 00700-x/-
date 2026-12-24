@@ -123,6 +123,12 @@ pub enum DoorReward {
     BoonWood,
     BoonEarth,
     BoonMoon,
+    /// 定魂心魄（对标哈迪斯「半人马之心」：最大气血 +25 并回血 25）
+    CentaurHeart,
+    /// 灵石淬炼（对标哈迪斯「力量石榴」：三选一升级已拥有神敕 Lv+1）
+    PomOfPower,
+    /// 欧冶神锤（对标哈迪斯「代达罗斯之锤」：武器招式质变改造三选一）
+    DaedalusHammer,
     IncenseCoin,
     HealTea,
     Shop,
@@ -143,6 +149,9 @@ impl DoorReward {
             DoorReward::BoonWood => "山鬼句芒神敕",
             DoorReward::BoonEarth => "后土娘娘神敕",
             DoorReward::BoonMoon => "太阴星君神敕",
+            DoorReward::CentaurHeart => "定魂心魄 (+25气血上限)",
+            DoorReward::PomOfPower => "灵石淬炼 (神敕升级)",
+            DoorReward::DaedalusHammer => "欧冶神锤 (法器质变)",
             DoorReward::IncenseCoin => "香火钱袋",
             DoorReward::HealTea => "还魂热茶",
             DoorReward::Shop => "货郎摊位",
@@ -150,6 +159,27 @@ impl DoorReward {
             DoorReward::Boss => "守关首领",
             DoorReward::NextBiome => "前往下一幽冥域",
             DoorReward::NoReward => "无奖励",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            DoorReward::BoonThunder => "雷敕",
+            DoorReward::BoonStove => "火敕",
+            DoorReward::BoonDragon => "龙敕",
+            DoorReward::BoonWood => "木敕",
+            DoorReward::BoonEarth => "土敕",
+            DoorReward::BoonMoon => "月敕",
+            DoorReward::CentaurHeart => "心魄",
+            DoorReward::PomOfPower => "淬炼",
+            DoorReward::DaedalusHammer => "神锤",
+            DoorReward::IncenseCoin => "香火",
+            DoorReward::HealTea => "药茶",
+            DoorReward::Shop => "货摊",
+            DoorReward::Npc => "奇遇",
+            DoorReward::Boss => "首领",
+            DoorReward::NextBiome => "下域",
+            DoorReward::NoReward => "空",
         }
     }
 
