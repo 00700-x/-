@@ -79,11 +79,14 @@ impl Plugin for TouchControlsPlugin {
     }
 }
 
-fn setup_touch_ui(mut commands: Commands) {
-    let ink = Color::srgba(0.14, 0.13, 0.12, 0.85);
-    let paper = Color::srgba(0.95, 0.93, 0.88, 0.62);
-    let vermilion = Color::srgba(0.76, 0.20, 0.16, 0.72);
-    let gold = Color::srgba(0.84, 0.64, 0.24, 0.72);
+fn setup_touch_ui(mut commands: Commands, ui_font: Res<crate::plugins::ui_theme::UiFontHandle>) {
+    use crate::plugins::ui_theme::palette;
+    let font = ui_font.0.clone();
+    let ink = palette::BEVY_INK_DEEP;
+    let paper = palette::BEVY_PAPER_SOFT;
+    let light_text = palette::BEVY_PAPER_LIGHT;
+    let vermilion = palette::BEVY_VERMILION_BTN;
+    let gold = palette::BEVY_GOLD_BTN;
 
     commands
         .spawn((
@@ -97,34 +100,34 @@ fn setup_touch_ui(mut commands: Commands) {
             Visibility::Hidden,
         ))
         .with_children(|root| {
-            // 左下角：虚拟摇杆底座（留出刘海/圆角安全边距）
+            // 左下角：双圈水墨虚拟摇杆底座（留出刘海/圆角安全边距）
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(64.0),
-                    bottom: Val::Px(44.0),
-                    width: Val::Px(132.0),
-                    height: Val::Px(132.0),
+                    bottom: Val::Px(42.0),
+                    width: Val::Px(136.0),
+                    height: Val::Px(136.0),
                     border: UiRect::all(Val::Px(2.0)),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     ..default()
                 },
                 BackgroundColor(paper),
-                BorderColor(ink),
+                BorderColor(palette::BEVY_INK_BORDER),
                 BorderRadius::all(Val::Percent(50.0)),
             ))
             .with_children(|base| {
                 base.spawn((
                     TouchJoystickKnob,
                     Node {
-                        width: Val::Px(52.0),
-                        height: Val::Px(52.0),
-                        border: UiRect::all(Val::Px(1.5)),
+                        width: Val::Px(54.0),
+                        height: Val::Px(54.0),
+                        border: UiRect::all(Val::Px(2.0)),
                         ..default()
                     },
                     BackgroundColor(ink),
-                    BorderColor(paper),
+                    BorderColor(light_text),
                     BorderRadius::all(Val::Percent(50.0)),
                 ));
             });
@@ -133,53 +136,54 @@ fn setup_touch_ui(mut commands: Commands) {
             root.spawn(Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(14.0),
-                right: Val::Px(28.0),
+                right: Val::Px(26.0),
                 flex_direction: FlexDirection::Row,
                 column_gap: Val::Px(10.0),
                 ..default()
             })
             .with_children(|bar| {
-                for &(action, label, bg) in &[
-                    (TouchAction::OpenBuild, "BUILD", paper),
-                    (TouchAction::OpenHexTree, "STAR", gold),
+                for &(action, label, bg, fg) in &[
+                    (TouchAction::OpenBuild, "构筑", palette::BEVY_PAPER_PANEL, ink),
+                    (TouchAction::OpenHexTree, "星盘", gold, light_text),
                 ] {
                     bar.spawn((
                         TouchActionButton(action),
                         Button,
                         Node {
-                            padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+                            padding: UiRect::axes(Val::Px(16.0), Val::Px(8.0)),
                             border: UiRect::all(Val::Px(1.5)),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             ..default()
                         },
                         BackgroundColor(bg),
-                        BorderColor(ink),
+                        BorderColor(palette::BEVY_INK_BORDER),
                         BorderRadius::all(Val::Px(6.0)),
                     ))
                     .with_children(|btn| {
                         btn.spawn((
                             Text::new(label),
                             TextFont {
-                                font_size: 14.0,
+                                font: font.clone(),
+                                font_size: 14.5,
                                 ..default()
                             },
-                            TextColor(ink),
+                            TextColor(fg),
                         ));
                     });
                 }
             });
 
-            // 右下角：技能触控按键集群（留出右侧圆角安全边距）
-            let buttons: &[(TouchAction, &str, f32, f32, f32, Color)] = &[
-                (TouchAction::Attack, "ATK", 48.0, 40.0, 84.0, vermilion),
-                (TouchAction::Special, "SPL", 146.0, 44.0, 68.0, paper),
-                (TouchAction::Dash, "DSH", 50.0, 138.0, 68.0, paper),
-                (TouchAction::Cast, "CST", 144.0, 126.0, 62.0, paper),
-                (TouchAction::Hex, "HEX", 220.0, 98.0, 62.0, gold),
+            // 右下角：人因工学扇形技能印章集群（主攻朱砂大印 + 卫星技 + 泥金镇山印）
+            let buttons: &[(TouchAction, &str, f32, f32, f32, f32, Color, Color)] = &[
+                (TouchAction::Attack, "斩", 48.0, 38.0, 86.0, 24.0, vermilion, light_text),
+                (TouchAction::Special, "诀", 148.0, 42.0, 68.0, 19.0, palette::BEVY_PAPER_PANEL, ink),
+                (TouchAction::Dash, "闪", 50.0, 138.0, 68.0, 19.0, palette::BEVY_PAPER_PANEL, ink),
+                (TouchAction::Cast, "阵", 146.0, 126.0, 64.0, 18.0, palette::BEVY_PAPER_PANEL, ink),
+                (TouchAction::Hex, "印", 224.0, 96.0, 64.0, 18.0, gold, light_text),
             ];
 
-            for &(action, label, right, bottom, size, bg) in buttons {
+            for &(action, label, right, bottom, size, font_size, bg, fg) in buttons {
                 root.spawn((
                     TouchActionButton(action),
                     Button,
@@ -189,7 +193,7 @@ fn setup_touch_ui(mut commands: Commands) {
                         bottom: Val::Px(bottom),
                         width: Val::Px(size),
                         height: Val::Px(size),
-                        border: UiRect::all(Val::Px(1.8)),
+                        border: UiRect::all(Val::Px(2.0)),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         ..default()
@@ -202,10 +206,11 @@ fn setup_touch_ui(mut commands: Commands) {
                     btn.spawn((
                         Text::new(label),
                         TextFont {
-                            font_size: 16.0,
+                            font: font.clone(),
+                            font_size,
                             ..default()
                         },
-                        TextColor(ink),
+                        TextColor(fg),
                     ));
                 });
             }

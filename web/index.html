@@ -6,9 +6,30 @@
     name="viewport"
     content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
   />
-  <title>《幽冥停摆》 · 水墨风动作肉鸽（网页版）</title>
+  <meta
+    name="description"
+    content="《幽冥停摆》——基于 Rust + Bevy 0.15 构建的水墨国风动作肉鸽游戏，支持双路线九幽与天门、六大神明神敕构筑与网页直玩。"
+  />
+  <title>《幽冥停摆》 · 水墨国风动作肉鸽</title>
   <style>
-    * {
+    :root {
+      --paper-base: #f4efe5;
+      --paper-elevated: #faf6ee;
+      --paper-sunken: #e9e1d1;
+      --ink-primary: #1c1917;
+      --ink-secondary: #544d45;
+      --ink-muted: #786e62;
+      --ink-hairline: #c6b9a3;
+      --vermilion: #b53024;
+      --vermilion-soft: rgba(181, 48, 36, 0.08);
+      --gold: #a27222;
+      --jade: #236b6e;
+      --font-editorial: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "PingFang SC", "Microsoft YaHei", serif;
+    }
+
+    *,
+    *::before,
+    *::after {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
@@ -19,10 +40,12 @@
     body {
       width: 100%;
       height: 100%;
-      overflow: hidden;
-      background: #f2efe7;
-      color: #1f1d1b;
-      font-family: "Noto Serif SC", "Songti SC", "STSong", "PingFang SC", "Microsoft YaHei", serif;
+      overflow-x: clip;
+      overflow-y: hidden;
+      background-color: var(--paper-base);
+      color: var(--ink-primary);
+      font-family: var(--font-editorial);
+      font-style: normal;
       touch-action: none;
       user-select: none;
       -webkit-user-select: none;
@@ -34,7 +57,7 @@
       width: 100vw;
       height: 100dvh;
       overflow: hidden;
-      background: #f2efe7;
+      background-color: var(--paper-base);
     }
 
     #youming-canvas {
@@ -45,18 +68,19 @@
       touch-action: none;
     }
 
+    /* ── 水墨宣纸封面加载层（Hallmark 编排，克制且具纹理质感） ── */
     #loading-mask {
       position: fixed;
       inset: 0;
-      z-index: 10;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 14px;
-      padding: 24px;
-      background: radial-gradient(circle at 50% 42%, #f7f4ec 0%, #ebe5d8 70%, #dcd4c4 100%);
-      transition: opacity 0.35s ease;
+      z-index: 20;
+      display: grid;
+      place-items: center;
+      padding: clamp(16px, 4vw, 36px);
+      background-color: var(--paper-base);
+      background-image:
+        radial-gradient(ellipse at 50% 32%, rgba(250, 246, 238, 0.94) 0%, rgba(233, 225, 209, 0.92) 78%, rgba(215, 204, 184, 0.96) 100%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
+      transition: opacity 0.36s ease;
     }
 
     #loading-mask.hidden {
@@ -64,94 +88,287 @@
       pointer-events: none;
     }
 
-    .seal {
-      width: 58px;
-      height: 58px;
-      border: 2px solid #b93228;
+    .scroll-sheet {
+      width: min(560px, 100%);
+      background: var(--paper-elevated);
+      border: 1.5px solid var(--ink-hairline);
       border-radius: 6px;
+      padding: clamp(20px, 4vw, 34px);
+      box-shadow: 0 12px 36px rgba(28, 25, 23, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      min-width: 0;
+    }
+
+    .masthead {
       display: grid;
-      place-items: center;
-      color: #b93228;
-      font-size: 24px;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 16px;
+      align-items: center;
+    }
+
+    .seal-stamp {
+      width: 56px;
+      height: 72px;
+      border: 2px solid var(--vermilion);
+      border-radius: 4px;
+      background: var(--vermilion-soft);
+      color: var(--vermilion);
+      writing-mode: vertical-rl;
+      text-orientation: upright;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
       font-weight: 700;
-      letter-spacing: 2px;
-      background: rgba(185, 50, 40, 0.06);
-      box-shadow: 0 4px 16px rgba(31, 29, 27, 0.08);
+      letter-spacing: 3px;
+      line-height: 1.1;
+      flex-shrink: 0;
+    }
+
+    .title-block {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .eyebrow {
+      font-size: 11px;
+      letter-spacing: 2.4px;
+      color: var(--ink-muted);
+      font-weight: 600;
     }
 
     h1 {
-      font-size: 28px;
-      letter-spacing: 6px;
-      color: #1f1d1b;
+      font-size: clamp(24px, 5vw, 34px);
+      font-weight: 700;
+      font-style: normal;
+      letter-spacing: 5px;
+      line-height: 1.15;
+      color: var(--ink-primary);
+      overflow-wrap: anywhere;
+      min-width: 0;
     }
 
-    .subtitle {
-      font-size: 13px;
-      color: #5b554e;
-      text-align: center;
-      max-width: 440px;
-      line-height: 1.6;
+    .lead {
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: var(--ink-secondary);
+    }
+
+    .hairline {
+      height: 1px;
+      width: 100%;
+      background: linear-gradient(90deg, var(--vermilion) 0%, var(--ink-hairline) 28%, transparent 100%);
+    }
+
+    .progress-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    #loading-status {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .progress-track {
-      width: min(280px, 72vw);
+      width: 100%;
       height: 6px;
-      border-radius: 999px;
-      border: 1px solid rgba(31, 29, 27, 0.25);
-      background: rgba(31, 29, 27, 0.08);
+      border-radius: 3px;
+      border: 1px solid var(--ink-hairline);
+      background: var(--paper-sunken);
       overflow: hidden;
     }
 
     .progress-bar {
-      width: 40%;
+      width: 34%;
       height: 100%;
-      background: linear-gradient(90deg, #1f1d1b 0%, #b93228 100%);
-      border-radius: 999px;
-      animation: ink-flow 1.4s ease-in-out infinite;
+      background: linear-gradient(90deg, var(--ink-primary) 0%, var(--vermilion) 100%);
+      border-radius: 2px;
+      animation: ink-brush 1.35s ease-in-out infinite;
     }
 
-    #loading-status {
+    .controls-ledger {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 14px;
+      padding-top: 4px;
       font-size: 12px;
-      color: #6b645c;
+      color: var(--ink-muted);
+    }
+
+    .control-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .key-cap {
+      display: inline-block;
+      padding: 2px 6px;
+      border: 1px solid var(--ink-hairline);
+      border-radius: 3px;
+      background: var(--paper-base);
+      color: var(--ink-primary);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .portrait-tip {
+      display: none;
+      padding: 8px 10px;
+      border-left: 3px solid var(--gold);
+      background: rgba(162, 114, 34, 0.08);
+      color: var(--ink-secondary);
+      font-size: 12px;
+      line-height: 1.5;
     }
 
     #loading-error {
       display: none;
-      max-width: 480px;
-      padding: 10px 14px;
-      border: 1px solid #b93228;
+      padding: 10px 12px;
+      border: 1px solid var(--vermilion);
       border-radius: 4px;
-      background: rgba(185, 50, 40, 0.08);
+      background: var(--vermilion-soft);
       color: #8f221a;
-      font-size: 12px;
-      line-height: 1.5;
-      word-break: break-word;
+      font-size: 12.5px;
+      line-height: 1.55;
+      overflow-wrap: anywhere;
     }
 
-    @keyframes ink-flow {
-      0% { transform: translateX(-100%); }
-      100% { transform: translateX(260%); }
+    /* ── 运行时右上角极简全屏按钮（仅桌面/支持全屏的浏览器显示） ── */
+    #fullscreen-btn {
+      position: fixed;
+      right: 12px;
+      bottom: 12px;
+      z-index: 10;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 6px 12px;
+      min-height: 32px;
+      border: 1px solid var(--ink-hairline);
+      border-radius: 4px;
+      background: rgba(250, 246, 238, 0.84);
+      color: var(--ink-primary);
+      font-family: var(--font-editorial);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+
+    #fullscreen-btn:hover {
+      background: var(--paper-elevated);
+      border-color: var(--vermilion);
+      color: var(--vermilion);
+    }
+
+    #fullscreen-btn:focus-visible {
+      outline: 2px solid var(--vermilion);
+      outline-offset: 2px;
+    }
+
+    @keyframes ink-brush {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(310%); }
+    }
+
+    @media (max-width: 480px) {
+      .masthead {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+      }
+      .seal-stamp {
+        width: auto;
+        height: auto;
+        writing-mode: horizontal-tb;
+        padding: 4px 10px;
+        justify-self: start;
+      }
+      .controls-ledger {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @media (orientation: portrait) and (max-width: 768px) {
+      .portrait-tip {
+        display: block;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #loading-mask {
+        transition: none;
+      }
+      .progress-bar {
+        width: 100%;
+        animation: none;
+      }
     }
   </style>
 </head>
 <body>
-  <div id="game-wrap">
+  <main id="game-wrap">
     <canvas id="youming-canvas" oncontextmenu="return false;"></canvas>
-  </div>
+    <button id="fullscreen-btn" type="button" aria-label="切换全屏">全屏游玩</button>
+  </main>
 
-  <div id="loading-mask">
-    <div class="seal">幽冥</div>
-    <h1>幽冥停摆</h1>
-    <p class="subtitle">
-      岁星轮回仪停摆，游方判官执笔再入九幽与天门。<br />
-      首次加载 WebAssembly 引擎需数秒，请稍候；手机端建议横屏游玩。
-    </p>
-    <div class="progress-track">
-      <div class="progress-bar"></div>
+  <section id="loading-mask" aria-live="polite">
+    <div class="scroll-sheet">
+      <header class="masthead">
+        <div class="seal-stamp" aria-hidden="true">幽冥印</div>
+        <div class="title-block">
+          <div class="eyebrow">RUST · BEVY · 水墨动作肉鸽</div>
+          <h1>幽冥停摆</h1>
+          <p class="lead">
+            岁星轮回仪停摆，游方判官执笔再入九幽与天门。六大神明神敕、双路线八大生态区，进度自动存于本机浏览器。
+          </p>
+        </div>
+      </header>
+
+      <div class="hairline" aria-hidden="true"></div>
+
+      <div class="progress-section">
+        <div class="progress-meta">
+          <span id="loading-status">正在研墨加载引擎与水墨资源……</span>
+        </div>
+        <div class="progress-track" role="progressbar" aria-label="加载进度">
+          <div class="progress-bar"></div>
+        </div>
+      </div>
+
+      <div class="portrait-tip">
+        提示：检测到竖屏，建议横屏游玩以获得更宽广的战场视野与摇杆手感。
+      </div>
+
+      <div class="controls-ledger" aria-label="操作说明">
+        <div class="control-item"><span class="key-cap">WASD / 摇杆</span><span>移动与走位</span></div>
+        <div class="control-item"><span class="key-cap">J · K / 斩 · 诀</span><span>判官笔普攻与特技</span></div>
+        <div class="control-item"><span class="key-cap">Q · E / 阵</span><span>奇门法阵控场</span></div>
+        <div class="control-item"><span class="key-cap">Space / 闪</span><span>冲刺无敌帧与疾跑</span></div>
+      </div>
+
+      <div id="loading-error" role="alert"></div>
     </div>
-    <div id="loading-status">正在研墨加载引擎与资源……</div>
-    <div id="loading-error"></div>
-  </div>
+  </section>
 
   <script type="module">
     import init from "./youming-tingbai.js";
@@ -160,25 +377,46 @@
     const statusEl = document.getElementById("loading-status");
     const errorEl = document.getElementById("loading-error");
     const canvas = document.getElementById("youming-canvas");
+    const fsBtn = document.getElementById("fullscreen-btn");
 
-    const hideMask = () => {
+    const showFullscreenButtonIfSupported = () => {
+      if (document.fullscreenEnabled && !window.matchMedia("(pointer: coarse)").matches) {
+        fsBtn.style.display = "inline-flex";
+        fsBtn.addEventListener("click", async () => {
+          try {
+            if (!document.fullscreenElement) {
+              await document.documentElement.requestFullscreen();
+              fsBtn.textContent = "退出全屏";
+            } else {
+              await document.exitFullscreen();
+              fsBtn.textContent = "全屏游玩";
+            }
+          } catch (_) {}
+          canvas.focus();
+        });
+        document.addEventListener("fullscreenchange", () => {
+          fsBtn.textContent = document.fullscreenElement ? "退出全屏" : "全屏游玩";
+        });
+      }
+    };
+
+    const finishLoading = () => {
       if (!mask.classList.contains("hidden")) {
         mask.classList.add("hidden");
         setTimeout(() => mask.remove(), 400);
       }
+      showFullscreenButtonIfSupported();
+      canvas.focus();
     };
 
     try {
       statusEl.textContent = "正在初始化 WebGL2 画布与游戏核心……";
       await init();
-      hideMask();
-      canvas.focus();
+      finishLoading();
     } catch (err) {
-      // winit 在 wasm 中通过抛出特殊控制流异常启动主循环，属于正常现象
       const msg = String(err || "");
       if (msg.includes("Using exceptions for control flow")) {
-        hideMask();
-        canvas.focus();
+        finishLoading();
       } else {
         console.error("Failed to launch Youming Tingbai:", err);
         statusEl.textContent = "启动失败";
