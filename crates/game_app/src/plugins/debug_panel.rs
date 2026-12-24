@@ -6,7 +6,7 @@ use game_core::dialogue::HUB_NPCS;
 use game_core::room::layout::RoomKind;
 use game_core::state::RunFlow;
 
-use crate::plugins::combat_sandbox::{SandboxRes, ViewState};
+use crate::plugins::combat_sandbox::{SandboxRes, UiPointerState, ViewState};
 use crate::plugins::ui_theme::{
     capacity_gauge, deity_display, door_accent_color, metric_cell, palette, paper_card,
     primary_cta_button, rarity_color, seal_badge, secondary_button, section_heading,
@@ -25,33 +25,45 @@ pub struct DebugUiState {
 
 pub struct DebugPanelPlugin;
 
+impl DebugPanelPlugin {
+    pub(crate) fn add_ui_systems(app: &mut App) {
+        app.init_resource::<DebugUiState>().add_systems(
+            Update,
+            (
+                ensure_cjk_font,
+                sync_egui_responsive_style,
+                sync_ui_pointer_state,
+                toggle_debug_keys,
+                draw_hub_quick_bar,
+                draw_hub_overlay,
+                draw_weapon_rack_overlay,
+                draw_arcana_overlay,
+                draw_hex_tree_overlay,
+                draw_build_overlay,
+                draw_dialogue_overlay,
+                draw_door_bar,
+                draw_shop_or_npc_overlay,
+                draw_boon_draft_overlay,
+                draw_hammer_draft_overlay,
+                draw_pom_upgrade_overlay,
+                draw_settlement_overlay,
+                draw_debug_panel,
+            ),
+        );
+    }
+}
+
 impl Plugin for DebugPanelPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(EguiPlugin)
-            .init_resource::<DebugUiState>()
-            .add_systems(
-                Update,
-                (
-                    ensure_cjk_font,
-                    sync_egui_responsive_style,
-                    toggle_debug_keys,
-                    draw_hub_quick_bar,
-                    draw_hub_overlay,
-                    draw_weapon_rack_overlay,
-                    draw_arcana_overlay,
-                    draw_hex_tree_overlay,
-                    draw_build_overlay,
-                    draw_dialogue_overlay,
-                    draw_door_bar,
-                    draw_shop_or_npc_overlay,
-                    draw_boon_draft_overlay,
-                    draw_hammer_draft_overlay,
-                    draw_pom_upgrade_overlay,
-                    draw_settlement_overlay,
-                    draw_debug_panel,
-                ),
-            );
+        app.add_plugins(EguiPlugin);
+        Self::add_ui_systems(app);
     }
+}
+
+fn sync_ui_pointer_state(mut contexts: EguiContexts, mut ui_ptr: ResMut<UiPointerState>) {
+    ui_ptr.pointer_over_ui = contexts
+        .try_ctx_mut()
+        .is_some_and(|ctx| ctx.is_pointer_over_area() || ctx.wants_pointer_input());
 }
 
 fn install_cjk_font(ctx: &egui::Context, bytes: Vec<u8>) {

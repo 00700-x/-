@@ -1,6 +1,5 @@
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use bevy_egui::EguiContexts;
 use game_core::action::ActionKind;
 use game_core::combat::arena::{
     CombatEvent, CombatSandbox, Enemy, EnemyAiState, EnemyKind, FrameInput, HitElement,
@@ -39,6 +38,12 @@ impl Default for SandboxRes {
     fn default() -> Self {
         Self(CombatSandbox::new(0x2026_1220))
     }
+}
+
+/// 由 UI 层（Update）同步鼠标是否悬停在 egui 面板上，供输入捕获与 FixedUpdate 只读使用
+#[derive(Resource, Default)]
+pub struct UiPointerState {
+    pub pointer_over_ui: bool,
 }
 
 #[derive(Resource, Default)]
@@ -190,6 +195,7 @@ impl Plugin for CombatSandboxPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(60.0))
             .init_resource::<SandboxRes>()
+            .init_resource::<UiPointerState>()
             .init_resource::<PendingInputs>()
             .init_resource::<ViewState>()
             .init_resource::<WorldLabelCache>()
@@ -549,14 +555,12 @@ fn setup_hud(mut commands: Commands, ui_font: Res<UiFontHandle>) {
 fn capture_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut egui_ctxs: EguiContexts,
+    ui_ptr: Res<UiPointerState>,
     mut pending: ResMut<PendingInputs>,
     mut sandbox: ResMut<SandboxRes>,
     mut view: ResMut<ViewState>,
 ) {
-    let pointer_on_ui = egui_ctxs
-        .try_ctx_mut()
-        .is_some_and(|ctx| ctx.is_pointer_over_area() || ctx.wants_pointer_input());
+    let pointer_on_ui = ui_ptr.pointer_over_ui;
 
     if keys.just_pressed(KeyCode::KeyJ)
         || (!pointer_on_ui && mouse.just_pressed(MouseButton::Left))
@@ -610,7 +614,7 @@ fn step_sandbox(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut egui_ctxs: EguiContexts,
+    ui_ptr: Res<UiPointerState>,
     windows: Query<&Window, With<PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform)>,
     mut pending: ResMut<PendingInputs>,
@@ -697,9 +701,7 @@ fn step_sandbox(
         view.last_aim_dir = aim_dir;
     }
 
-    let pointer_on_ui = egui_ctxs
-        .try_ctx_mut()
-        .is_some_and(|ctx| ctx.is_pointer_over_area() || ctx.wants_pointer_input());
+    let pointer_on_ui = ui_ptr.pointer_over_ui;
 
     let frame_input = FrameInput {
         move_dir,
@@ -1490,7 +1492,7 @@ fn update_hud(
     mut vis_set: ParamSet<(
         Query<&mut Visibility, With<HudCombatRoot>>,
         Query<&mut Visibility, With<HudControlsHint>>,
-        Query<(&mut Visibility, &mut Node), With<HudTopRightRoot>>,
+        Query<&mut Visibility, With<HudTopRightRoot>>,
         Query<&mut Visibility, With<HudBossRoot>>,
         Query<&mut Visibility, With<HudBossArmorTrack>>,
         Query<&mut Visibility, With<HudBoonStripRoot>>,
@@ -1502,6 +1504,7 @@ fn update_hud(
         Query<&mut Node, With<HudHexFill>>,
         Query<&mut Node, With<HudBossHpFill>>,
         Query<&mut Node, With<HudBossArmorFill>>,
+        Query<&mut Node, With<HudTopRightRoot>>,
     )>,
     mut texts: ParamSet<(
         Query<&mut Text, With<HudStatsText>>,
@@ -1613,12 +1616,14 @@ fn update_hud(
     }
 
     // 右上角：房间/波次/香火胶囊
-    for (mut vis, mut node) in &mut vis_set.p2() {
+    for mut vis in &mut vis_set.p2() {
         *vis = if in_hub || in_settlement {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         };
+    }
+    for mut node in &mut bar_set.p5() {
         node.top = Val::Px(if touch_on { 62.0 } else { 12.0 });
     }
     if let Ok(mut tr) = texts.p2().get_single_mut() {
