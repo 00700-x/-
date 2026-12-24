@@ -14,6 +14,7 @@ use plugins::debug_panel::DebugPanelPlugin;
 use plugins::ink_shader::InkShaderPlugin;
 use plugins::route_b_art::RouteBArtPlugin;
 use plugins::touch_controls::TouchControlsPlugin;
+use plugins::ui_theme::UiThemePlugin;
 use save_store::SavePlugin;
 use vfx_rng::VfxRng;
 
@@ -78,6 +79,7 @@ pub fn main() {
         .init_resource::<CoreState>()
         .init_resource::<VfxRng>()
         .add_plugins((
+            UiThemePlugin,
             CombatSandboxPlugin,
             DebugPanelPlugin,
             InkShaderPlugin,

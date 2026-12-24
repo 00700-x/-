@@ -150,7 +150,13 @@ impl Plugin for CombatSandboxPlugin {
     }
 }
 
-fn setup_hud(mut commands: Commands) {
+#[derive(Component)]
+struct HudVitalsText;
+
+fn setup_hud(mut commands: Commands, ui_font: Res<crate::plugins::ui_theme::UiFontHandle>) {
+    use crate::plugins::ui_theme::palette;
+    let font = ui_font.0.clone();
+
     commands
         .spawn((
             HudCombatRoot,
@@ -158,26 +164,41 @@ fn setup_hud(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 top: Val::Px(14.0),
                 left: Val::Px(22.0),
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
-                border: UiRect::all(Val::Px(1.0)),
+                padding: UiRect::axes(Val::Px(12.0), Val::Px(9.0)),
+                border: UiRect::all(Val::Px(1.2)),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
+                row_gap: Val::Px(5.0),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.96, 0.94, 0.89, 0.72)),
-            BorderColor(Color::srgba(0.18, 0.17, 0.16, 0.55)),
+            BackgroundColor(palette::BEVY_PAPER_PANEL),
+            BorderColor(palette::BEVY_INK_BORDER),
+            BorderRadius::all(Val::Px(6.0)),
         ))
         .with_children(|parent| {
+            // 第一行：场景与战绩简报（中文水墨字）
+            parent.spawn((
+                HudStatsText,
+                Text::new("鬼市灯街 1/8 · 战斗"),
+                TextFont {
+                    font: font.clone(),
+                    font_size: 13.5,
+                    ..default()
+                },
+                TextColor(palette::BEVY_INK_DEEP),
+            ));
+
+            // 气血条（朱砂主条）
             parent
                 .spawn((
                     Node {
-                        width: Val::Px(240.0),
-                        height: Val::Px(12.0),
-                        border: UiRect::all(Val::Px(1.5)),
+                        width: Val::Px(248.0),
+                        height: Val::Px(11.0),
+                        border: UiRect::all(Val::Px(1.2)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.11, 0.11, 0.12, 0.12)),
-                    BorderColor(INK_DEEP),
+                    BackgroundColor(palette::BEVY_INK_TRACK),
+                    BorderColor(palette::BEVY_INK_DEEP),
+                    BorderRadius::all(Val::Px(3.0)),
                 ))
                 .with_children(|bar| {
                     bar.spawn((
@@ -187,64 +208,79 @@ fn setup_hud(mut commands: Commands) {
                             height: Val::Percent(100.0),
                             ..default()
                         },
-                        BackgroundColor(VERMILION),
+                        BackgroundColor(palette::BEVY_VERMILION),
+                        BorderRadius::all(Val::Px(2.0)),
                     ));
                 });
 
+            // 真炁条（石青）与镇山印蓄能条（泥金）并排
             parent
-                .spawn((
-                    Node {
-                        width: Val::Px(200.0),
-                        height: Val::Px(8.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.11, 0.11, 0.12, 0.10)),
-                    BorderColor(INK_MID),
-                ))
-                .with_children(|bar| {
-                    bar.spawn((
-                        HudMagickFill,
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(8.0),
+                    width: Val::Px(248.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((
                         Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Percent(100.0),
+                            width: Val::Px(146.0),
+                            height: Val::Px(7.0),
+                            border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(JADE_MAGICK),
-                    ));
-                });
+                        BackgroundColor(palette::BEVY_INK_TRACK),
+                        BorderColor(palette::BEVY_INK_BORDER),
+                        BorderRadius::all(Val::Px(2.0)),
+                    ))
+                    .with_children(|bar| {
+                        bar.spawn((
+                            HudMagickFill,
+                            Node {
+                                width: Val::Percent(100.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                            BackgroundColor(palette::BEVY_JADE),
+                            BorderRadius::all(Val::Px(1.5)),
+                        ));
+                    });
 
-            parent
-                .spawn((
-                    Node {
-                        width: Val::Px(160.0),
-                        height: Val::Px(6.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.11, 0.11, 0.12, 0.10)),
-                    BorderColor(THUNDER_GOLD),
-                ))
-                .with_children(|bar| {
-                    bar.spawn((
-                        HudHexFill,
+                    row.spawn((
                         Node {
-                            width: Val::Percent(0.0),
-                            height: Val::Percent(100.0),
+                            width: Val::Px(94.0),
+                            height: Val::Px(7.0),
+                            border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(THUNDER_GOLD),
-                    ));
+                        BackgroundColor(palette::BEVY_INK_TRACK),
+                        BorderColor(palette::BEVY_GOLD),
+                        BorderRadius::all(Val::Px(2.0)),
+                    ))
+                    .with_children(|bar| {
+                        bar.spawn((
+                            HudHexFill,
+                            Node {
+                                width: Val::Percent(0.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                            BackgroundColor(palette::BEVY_GOLD),
+                            BorderRadius::all(Val::Px(1.5)),
+                        ));
+                    });
                 });
 
+            // 数值读数行
             parent.spawn((
-                HudStatsText,
-                Text::new("Ghost Market 1/8"),
+                HudVitalsText,
+                Text::new("气血 100/100 · 真炁 100 · 印 0%"),
                 TextFont {
-                    font_size: 14.0,
+                    font: font.clone(),
+                    font_size: 11.5,
                     ..default()
                 },
-                TextColor(INK_DEEP),
+                TextColor(palette::BEVY_INK_MID),
             ));
         });
 
@@ -253,21 +289,23 @@ fn setup_hud(mut commands: Commands) {
         Node {
             position_type: PositionType::Absolute,
             bottom: Val::Px(12.0),
-            left: Val::Px(18.0),
-            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+            left: Val::Px(22.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.96, 0.94, 0.89, 0.72)),
-        BorderColor(Color::srgba(0.18, 0.17, 0.16, 0.35)),
+        BackgroundColor(palette::BEVY_PAPER_SOFT),
+        BorderColor(palette::BEVY_INK_BORDER),
+        BorderRadius::all(Val::Px(4.0)),
         Text::new(
-            "WASD Move | LMB/J Brush | RMB/K Blades | Q/E Qimen | Space Dash/Sprint | F Seal | 1/2/3 Doors | Tab Build | F1 Debug | F3 HexTree | F4 Touch | R Reset | H Hitbox",
+            "WASD 移动 · J/左键 普攻 · K/右键 特技 · Q/E 奇门 · 空格 闪避 · F 镇山印 · Tab 构筑 · F3 星盘 · F4 触控",
         ),
         TextFont {
-            font_size: 12.0,
+            font,
+            font_size: 11.5,
             ..default()
         },
-        TextColor(INK_MID),
+        TextColor(palette::BEVY_INK_MID),
     ));
 }
 
@@ -815,7 +853,8 @@ fn update_hud(
     mut hp_q: Query<&mut Node, (With<HudHpFill>, Without<HudMagickFill>, Without<HudHexFill>)>,
     mut mp_q: Query<&mut Node, (With<HudMagickFill>, Without<HudHpFill>, Without<HudHexFill>)>,
     mut hex_q: Query<&mut Node, (With<HudHexFill>, Without<HudHpFill>, Without<HudMagickFill>)>,
-    mut text_q: Query<&mut Text, With<HudStatsText>>,
+    mut text_q: Query<&mut Text, (With<HudStatsText>, Without<HudVitalsText>)>,
+    mut vitals_q: Query<&mut Text, (With<HudVitalsText>, Without<HudStatsText>)>,
 ) {
     let in_menu = matches!(
         sandbox.0.state_stack.flow,
@@ -854,17 +893,13 @@ fn update_hud(
     if let Ok(mut node) = mp_q.get_single_mut() {
         node.width = Val::Percent((p.magick / p.max_magick * 100.0).clamp(0.0, 100.0));
     }
+    let hex_pct = (p.hex_charge / p.hex_max_charge * 100.0).clamp(0.0, 100.0);
     if let Ok(mut node) = hex_q.get_single_mut() {
-        node.width = Val::Percent((p.hex_charge / p.hex_max_charge * 100.0).clamp(0.0, 100.0));
+        node.width = Val::Percent(hex_pct);
     }
     if let Ok(mut text) = text_q.get_single_mut() {
-        let hex_ready = if p.hex_charge >= p.hex_max_charge {
-            " | SEAL [F]"
-        } else {
-            ""
-        };
         text.0 = format!(
-            "{} {}/{} ({}) | Coins {} | Boons {} | Kills {}{}",
+            "{} {}/{} · {}  |  香火 {} · 敕 {} · 斩 {}",
             sandbox.0.director.biome.display_name(),
             sandbox.0.director.depth,
             sandbox.0.director.total_rooms,
@@ -872,7 +907,20 @@ fn update_hud(
             sandbox.0.coins,
             sandbox.0.boons.owned.len(),
             sandbox.0.kills,
-            hex_ready
+        );
+    }
+    if let Ok(mut vitals) = vitals_q.get_single_mut() {
+        let seal_status = if p.hex_charge >= p.hex_max_charge {
+            "镇山印已满 [F]".to_owned()
+        } else {
+            format!("印 {:.0}%", hex_pct)
+        };
+        vitals.0 = format!(
+            "气血 {:.0}/{:.0} · 真炁 {:.0} · {}",
+            p.hp.max(0.0),
+            p.max_hp,
+            p.magick.max(0.0),
+            seal_status
         );
     }
 }
