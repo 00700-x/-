@@ -5,7 +5,7 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::boons::graph::OwnedBoon;
-use crate::combat::weapon::WeaponAspectId;
+use crate::combat::weapon::{WeaponAspectId, WeaponHammerId};
 use crate::facts::WorldFacts;
 use crate::hex_tree::HexTreeState;
 use crate::meta::{ArcanaBoard, MetaSettings};
@@ -64,11 +64,17 @@ pub struct RunSave {
     pub magick: Option<f32>,
     #[serde(default)]
     pub hex_charge: f32,
+    #[serde(default)]
+    pub death_defiances: u8,
+    #[serde(default)]
+    pub max_death_defiances: u8,
     pub coins: u32,
     pub kills: u32,
     pub rerolls_left: u32,
     #[serde(default)]
     pub weapon_aspect: WeaponAspectId,
+    #[serde(default)]
+    pub hammers: Vec<WeaponHammerId>,
     #[serde(default)]
     pub hex_tree: HexTreeState,
     pub boons: Vec<OwnedBoon>,
@@ -158,10 +164,13 @@ mod tests {
             max_hp: 135.0,
             magick: Some(42.5),
             hex_charge: 75.0,
+            death_defiances: 1,
+            max_death_defiances: 2,
             coins: 60,
             kills: 15,
             rerolls_left: 2,
             weapon_aspect: WeaponAspectId::IronFan,
+            hammers: vec![WeaponHammerId::SwiftDashStrike],
             hex_tree,
             boons: Vec::new(),
         };

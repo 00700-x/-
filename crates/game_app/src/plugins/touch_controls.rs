@@ -3,15 +3,17 @@ use bevy::window::PrimaryWindow;
 use game_core::state::RunFlow;
 
 use crate::plugins::combat_sandbox::{PendingInputs, SandboxRes};
+use crate::save_store::SavePaths;
 
 /// 移动端触控虚拟摇杆与技能按键状态
-/// 安卓 / iOS 默认启用；桌面端可按 F4 切换预览与调试
+/// 安卓 / iOS / 触屏网页默认启用；桌面端可按 F4 切换预览与调试
 #[derive(Resource)]
 pub struct TouchControlsState {
     pub enabled: bool,
     pub move_vec: Vec2,
     pub attack_held: bool,
     pub special_held: bool,
+    pub cast_held: bool,
     pub dash_held: bool,
     joystick_touch_id: Option<u64>,
     joystick_origin: Vec2,
@@ -32,6 +34,7 @@ impl Default for TouchControlsState {
             move_vec: Vec2::ZERO,
             attack_held: false,
             special_held: false,
+            cast_held: false,
             dash_held: false,
             joystick_touch_id: None,
             joystick_origin: Vec2::ZERO,
@@ -47,12 +50,17 @@ pub enum TouchAction {
     Cast,
     Dash,
     Hex,
+    Interact,
     OpenBuild,
     OpenHexTree,
+    ToggleHubOverview,
 }
 
 #[derive(Component)]
 struct TouchUiRoot;
+
+#[derive(Component)]
+struct TouchInteractBtnMarker;
 
 #[derive(Component)]
 struct TouchActionButton(TouchAction);
@@ -100,7 +108,7 @@ fn setup_touch_ui(mut commands: Commands, ui_font: Res<crate::plugins::ui_theme:
             Visibility::Hidden,
         ))
         .with_children(|root| {
-            // 左下角：双圈水墨虚拟摇杆底座（留出刘海/圆角安全边距）
+            // 左下角：双圈水墨虚拟摇杆底座
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -132,17 +140,18 @@ fn setup_touch_ui(mut commands: Commands, ui_font: Res<crate::plugins::ui_theme:
                 ));
             });
 
-            // 右上角：移动端快捷按钮（构筑总览 / 天机星盘）
+            // 右上角：移动端快捷按钮（构筑总览 / 天机星盘 / 茶肆总览）
             root.spawn(Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(14.0),
-                right: Val::Px(26.0),
+                right: Val::Px(22.0),
                 flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(10.0),
+                column_gap: Val::Px(8.0),
                 ..default()
             })
             .with_children(|bar| {
                 for &(action, label, bg, fg) in &[
+                    (TouchAction::ToggleHubOverview, "总览", palette::BEVY_PAPER_PANEL, ink),
                     (TouchAction::OpenBuild, "构筑", palette::BEVY_PAPER_PANEL, ink),
                     (TouchAction::OpenHexTree, "星盘", gold, light_text),
                 ] {
@@ -150,7 +159,7 @@ fn setup_touch_ui(mut commands: Commands, ui_font: Res<crate::plugins::ui_theme:
                         TouchActionButton(action),
                         Button,
                         Node {
-                            padding: UiRect::axes(Val::Px(16.0), Val::Px(8.0)),
+                            padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
                             border: UiRect::all(Val::Px(1.5)),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
@@ -165,7 +174,7 @@ fn setup_touch_ui(mut commands: Commands, ui_font: Res<crate::plugins::ui_theme:
                             Text::new(label),
                             TextFont {
                                 font: font.clone(),
-                                font_size: 14.5,
+                                font_size: 14.0,
                                 ..default()
                             },
                             TextColor(fg),
@@ -174,7 +183,39 @@ fn setup_touch_ui(mut commands: Commands, ui_font: Res<crate::plugins::ui_theme:
                 }
             });
 
-            // 右下角：人因工学扇形技能印章集群（主攻朱砂大印 + 卫星技 + 泥金镇山印）
+            // 哈迪斯上下文「互动」大印（靠近掉落物/房门/NPC/货台/茶肆设施时浮现）
+            root.spawn((
+                TouchInteractBtnMarker,
+                TouchActionButton(TouchAction::Interact),
+                Button,
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(56.0),
+                    bottom: Val::Px(218.0),
+                    padding: UiRect::axes(Val::Px(22.0), Val::Px(10.0)),
+                    border: UiRect::all(Val::Px(2.0)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                BackgroundColor(vermilion),
+                BorderColor(ink),
+                BorderRadius::all(Val::Px(22.0)),
+                Visibility::Hidden,
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    Text::new("互动"),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: 17.0,
+                        ..default()
+                    },
+                    TextColor(light_text),
+                ));
+            });
+
+            // 右下角：扇形技能印章集群（主攻朱砂大印 + 特技 + 冲刺 + 法阵(可长按Ω) + 镇山印）
             let buttons: &[(TouchAction, &str, f32, f32, f32, f32, Color, Color)] = &[
                 (TouchAction::Attack, "斩", 48.0, 38.0, 86.0, 24.0, vermilion, light_text),
                 (TouchAction::Special, "诀", 148.0, 42.0, 68.0, 19.0, palette::BEVY_PAPER_PANEL, ink),
@@ -224,6 +265,7 @@ fn toggle_touch_ui_key(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<TouchC
             state.move_vec = Vec2::ZERO;
             state.attack_held = false;
             state.special_held = false;
+            state.cast_held = false;
             state.dash_held = false;
             state.joystick_touch_id = None;
             state.joystick_knob = Vec2::ZERO;
@@ -234,10 +276,12 @@ fn toggle_touch_ui_key(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<TouchC
 fn sync_touch_ui_visibility(
     state: Res<TouchControlsState>,
     sandbox: Res<SandboxRes>,
-    mut root_q: Query<&mut Visibility, With<TouchUiRoot>>,
+    save_paths: Res<SavePaths>,
+    mut root_q: Query<&mut Visibility, (With<TouchUiRoot>, Without<TouchInteractBtnMarker>)>,
+    mut interact_q: Query<&mut Visibility, (With<TouchInteractBtnMarker>, Without<TouchUiRoot>)>,
 ) {
     let show = state.enabled
-        && !matches!(sandbox.0.state_stack.flow, RunFlow::Hub | RunFlow::Settlement)
+        && sandbox.0.state_stack.flow != RunFlow::Settlement
         && !sandbox.0.state_stack.is_combat_paused();
     let vis = if show {
         Visibility::Inherited
@@ -246,6 +290,19 @@ fn sync_touch_ui_visibility(
     };
     for mut v in &mut root_q {
         *v = vis;
+    }
+
+    let has_interact = show
+        && sandbox
+            .0
+            .nearest_interactable(save_paths.pending_run_save.is_some())
+            .is_some();
+    for mut v in &mut interact_q {
+        *v = if has_interact {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
 }
 
@@ -257,7 +314,7 @@ fn handle_touch_joystick(
     mut state: ResMut<TouchControlsState>,
 ) {
     if !state.enabled
-        || matches!(sandbox.0.state_stack.flow, RunFlow::Hub | RunFlow::Settlement)
+        || sandbox.0.state_stack.flow == RunFlow::Settlement
         || sandbox.0.state_stack.is_combat_paused()
     {
         state.move_vec = Vec2::ZERO;
@@ -287,7 +344,6 @@ fn handle_touch_joystick(
     if let Some(id) = state.joystick_touch_id {
         if let Some(touch) = touches.get_pressed(id) {
             let delta = touch.position() - state.joystick_origin;
-            // 屏幕坐标 Y 向下，游戏世界 Y 向上
             let mut dir = Vec2::new(delta.x, -delta.y);
             let len = dir.length();
             if len > deadzone {
@@ -332,9 +388,10 @@ fn handle_touch_buttons(
                 state.special_held = pressed;
             }
             TouchAction::Cast => {
-                if pressed {
+                if pressed && !state.cast_held {
                     pending.cast_pressed = true;
                 }
+                state.cast_held = pressed;
             }
             TouchAction::Dash => {
                 if pressed && !state.dash_held {
@@ -345,6 +402,11 @@ fn handle_touch_buttons(
             TouchAction::Hex => {
                 if pressed {
                     pending.hex_pressed = true;
+                }
+            }
+            TouchAction::Interact => {
+                if pressed {
+                    pending.interact_pressed = true;
                 }
             }
             TouchAction::OpenBuild => {
@@ -362,6 +424,11 @@ fn handle_touch_buttons(
                     ) {
                         sandbox.0.open_hex_tree();
                     }
+                }
+            }
+            TouchAction::ToggleHubOverview => {
+                if pressed && sandbox.0.state_stack.flow == RunFlow::Hub {
+                    sandbox.0.toggle_hub_overview();
                 }
             }
         }

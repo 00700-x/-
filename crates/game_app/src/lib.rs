@@ -12,7 +12,6 @@ use plugins::audio::ProceduralAudioPlugin;
 use plugins::combat_sandbox::CombatSandboxPlugin;
 use plugins::debug_panel::DebugPanelPlugin;
 use plugins::ink_shader::InkShaderPlugin;
-use plugins::route_b_art::RouteBArtPlugin;
 use plugins::touch_controls::TouchControlsPlugin;
 use plugins::ui_theme::UiThemePlugin;
 use save_store::SavePlugin;
@@ -47,7 +46,7 @@ fn setup(mut commands: Commands, core: Res<CoreState>) {
     commands.spawn((Camera2d, projection, Msaa::Off));
     #[cfg(not(target_os = "android"))]
     commands.spawn((Camera2d, projection));
-    info!(flow = ?core.stack.flow, "《幽冥停摆》· 双路线（九幽 / 天门）+ 程序化音频启动");
+    info!(flow = ?core.stack.flow, "《幽冥停摆》· 哈迪斯动作循环 + 极简线条渲染启动");
 }
 
 #[bevy_main]
@@ -64,7 +63,7 @@ pub fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "《幽冥停摆》 - Route A & B + Procedural Audio".into(),
+                        title: "《幽冥停摆》 · 极简线条动作肉鸽".into(),
                         resolution: (1280.0_f32, 720.0_f32).into(),
                         canvas: Some("#youming-canvas".into()),
                         fit_canvas_to_parent: true,
@@ -83,7 +82,6 @@ pub fn main() {
             CombatSandboxPlugin,
             DebugPanelPlugin,
             InkShaderPlugin,
-            RouteBArtPlugin,
             ProceduralAudioPlugin,
             TouchControlsPlugin,
             SavePlugin,

@@ -12,8 +12,10 @@ use crate::boons::graph::{BoonDef, BoonLoadout, BoonRarity};
 use crate::combat::armor::Armor;
 use crate::combat::context::{DamageContext, DamageTraceStep, SourceKind};
 use crate::combat::pipeline::{resolve_damage, DamageModifier};
-use crate::combat::weapon::{behavior_for, SpecialTraitEffect, WeaponAspectId};
-use crate::dialogue::{mark_seen, pick_next, DialogueEntry};
+use crate::combat::weapon::{
+    behavior_for, SpecialTraitEffect, WeaponAspectId, WeaponHammerId,
+};
+use crate::dialogue::{has_unread_priority, mark_seen, pick_next, DialogueEntry};
 use crate::facts::WorldFacts;
 use crate::hex_tree::{HexNode, HexTreeState};
 use crate::meta::{ArcanaBoard, ArcanaCard, MetaSettings};
@@ -24,6 +26,7 @@ use crate::room::layout::{
 };
 use crate::save::{MetaSave, RunSave, SAVE_SCHEMA_VERSION};
 use crate::state::{GameStateStack, Overlay, RunFlow};
+use rand::seq::SliceRandom;
 
 pub const FIXED_DT: f32 = 1.0 / 60.0;
 pub const ARENA_HALF_W: f32 = 520.0;
@@ -38,13 +41,17 @@ pub struct FrameInput {
     pub special_pressed: bool,
     pub special_held: bool,
     pub cast_pressed: bool,
+    pub cast_held: bool,
     pub dash_pressed: bool,
     pub dash_held: bool,
     pub hex_pressed: bool,
+    pub interact_pressed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EnemyKind {
+    /// 忘川茶肆练功木桩（对标哈迪斯「骨头人 Skelly」：无限气血，可测试连招、冲刺斩、背刺与实时 DPS）
+    TrainingDummy,
     /// 纸扎游卒：近战杂兵，无护甲，吃硬直与击退
     PaperGrunt,
     /// 铜甲夜叉：重甲冲锋怪，破甲前霸体，破甲触发大硬直
@@ -81,6 +88,7 @@ pub enum EnemyKind {
 impl EnemyKind {
     pub fn display_name(self) -> &'static str {
         match self {
+            EnemyKind::TrainingDummy => "练功木桩",
             EnemyKind::PaperGrunt => "纸扎游卒",
             EnemyKind::BronzeYaksha => "铜甲夜叉",
             EnemyKind::PaperEffigy => "纸扎傀儡",
@@ -97,6 +105,10 @@ impl EnemyKind {
             EnemyKind::FallenImmortalBoss => "堕仙剑灵",
             EnemyKind::HeavenMarshalBoss => "天门镇守巨灵",
         }
+    }
+
+    pub fn is_dummy(self) -> bool {
+        self == EnemyKind::TrainingDummy
     }
 
     pub fn is_boss(self) -> bool {
@@ -117,6 +129,11 @@ impl EnemyKind {
     /// 是否为远程攻击型敌人（走弹幕逻辑而非贴身碰撞）
     pub fn is_ranged(self) -> bool {
         matches!(self, EnemyKind::WhiteGuard | EnemyKind::MistCraneMinion)
+    }
+
+    /// 是否为重甲冲锋型杂兵（闪避后撞墙会眩晕）
+    pub fn is_charger(self) -> bool {
+        matches!(self, EnemyKind::BronzeYaksha | EnemyKind::FallenSoldier)
     }
 
     /// 上行·登天门（Route B）专属杂兵
@@ -153,9 +170,12 @@ pub struct Enemy {
     pub armor: Option<Armor>,
     pub ai_state: EnemyAiState,
     pub state_timer: f32,
+    pub max_windup: f32,
+    pub pattern_step: u8,
     pub flash_timer: f32,
     pub attack_hit_player: bool,
     pub slow_timer: f32,
+    pub snare_timer: f32,
     pub ink_mark_timer: f32,
     pub karma_fire_stacks: u32,
     pub karma_fire_tick: f32,
@@ -166,9 +186,10 @@ pub struct Enemy {
     pub phase2: bool,
     pub stagger_resist_timer: f32,
     pub recent_staggers: u8,
+    pub hit_wall_slam_cd: f32,
 }
 
-/// 敌方弹幕（白无常·谢必安 长舌魂符）
+/// 敌方弹幕（白无常·谢必安 长舌魂符 / Boss 环形弹幕）
 #[derive(Debug, Clone)]
 pub struct Projectile {
     pub pos: Vec2,
@@ -176,6 +197,122 @@ pub struct Projectile {
     pub radius: f32,
     pub damage: f32,
     pub life: f32,
+}
+
+/// 玩家穿透剑气波（由欧冶神锤「裂空墨浪」释放）
+#[derive(Debug, Clone)]
+pub struct PlayerProjectile {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub radius: f32,
+    pub damage: f32,
+    pub life: f32,
+    pub hit_ids: HashSet<u32>,
+}
+
+/// 延迟地面预警爆区（Boss / 精英点名打击，圆环由内向外蓄满后引爆）
+#[derive(Debug, Clone)]
+pub struct HazardZone {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub timer: f32,
+    pub max_timer: f32,
+    pub damage: f32,
+}
+
+/// 多波次增援的地面召唤预警圈（提前 0.85s 提示落点，杜绝贴脸刷怪）
+#[derive(Debug, Clone)]
+pub struct PendingSpawn {
+    pub kind: EnemyKind,
+    pub pos: Vec2,
+    pub scale: f32,
+    pub timer: f32,
+    pub max_timer: f32,
+}
+
+/// 清房后掉落在房间内的实体奖励（走近按 E / 点击互动拾取后才解锁出口房门）
+#[derive(Debug, Clone)]
+pub struct RoomPickup {
+    pub pos: Vec2,
+    pub reward: DoorReward,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubStationId {
+    WeaponRack,
+    ArcanaAltar,
+    Npc(&'static str),
+    GateUnderworld,
+    GateHeaven,
+    ResumeRun,
+}
+
+#[derive(Debug, Clone)]
+pub struct HubStation {
+    pub id: HubStationId,
+    pub pos: Vec2,
+    pub label: &'static str,
+    pub radius: f32,
+}
+
+/// 当前玩家身旁可交互的世界目标（供 HUD 显示 `[E]` 提示与移动端「互动」键高亮）
+#[derive(Debug, Clone)]
+pub enum WorldInteractable {
+    Pickup {
+        pos: Vec2,
+        reward: DoorReward,
+    },
+    Door {
+        index: usize,
+        pos: Vec2,
+        reward: DoorReward,
+        next_kind: RoomKind,
+    },
+    ShopOffer {
+        index: usize,
+        pos: Vec2,
+        name: &'static str,
+        cost: u32,
+    },
+    NpcEncounter {
+        pos: Vec2,
+    },
+    HubStation {
+        id: HubStationId,
+        pos: Vec2,
+        label: &'static str,
+    },
+}
+
+impl WorldInteractable {
+    pub fn pos(&self) -> Vec2 {
+        match self {
+            WorldInteractable::Pickup { pos, .. }
+            | WorldInteractable::Door { pos, .. }
+            | WorldInteractable::ShopOffer { pos, .. }
+            | WorldInteractable::NpcEncounter { pos }
+            | WorldInteractable::HubStation { pos, .. } => *pos,
+        }
+    }
+
+    pub fn prompt_text(&self) -> String {
+        match self {
+            WorldInteractable::Pickup { reward, .. } => format!("拾取 · {}", reward.label()),
+            WorldInteractable::Door {
+                reward, next_kind, ..
+            } => format!("进入 · {} ({})", reward.label(), next_kind.label()),
+            WorldInteractable::ShopOffer { name, cost, .. } => format!("购买 · {name} ({cost} 香火)"),
+            WorldInteractable::NpcEncounter { .. } => "与茶棚掌柜交谈".to_owned(),
+            WorldInteractable::HubStation { label, .. } => (*label).to_owned(),
+        }
+    }
+}
+
+/// 执行世界交互后的反馈（供表现层决定是否读取断点续玩档等）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractOutcome {
+    Consumed,
+    ResumeRunRequested,
 }
 
 #[derive(Debug, Clone)]
@@ -186,6 +323,7 @@ pub struct ActiveAction {
     pub hit_ids: HashSet<u32>,
     pub ink_puddle_spawned: bool,
     pub hex_triggered: bool,
+    pub wave_spawned: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -193,12 +331,16 @@ pub struct CastZone {
     pub pos: Vec2,
     pub radius: f32,
     pub remaining: f32,
+    pub max_duration: f32,
     pub tick_timer: f32,
     pub duo_bolt_timer: f32,
     pub is_fire: bool,
     pub is_thunder: bool,
     /// 木系「荆棘缠魂」阵：持续吸炁并强化束缚
     pub is_wood: bool,
+    /// 哈迪斯 2 Ω 法阵：结束前剧烈引爆大范围法阵
+    pub is_omega: bool,
+    pub omega_detonated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +379,15 @@ pub struct Player {
     pub max_magick: f32,
     pub hex_charge: f32,
     pub hex_max_charge: f32,
+    /// 逆天改命（哈迪斯「死里逃生」）：致命一击时消耗 1 次，满震退并恢复 50% 气血
+    pub death_defiances: u8,
+    pub max_death_defiances: u8,
+    /// 多段冲刺充能（默认 2 段，行云流水神锤升至 3 段）
+    pub dash_charges: u8,
+    pub max_dash_charges: u8,
+    pub dash_recharge_timer: f32,
+    /// 冲刺结束后的 0.14s 内按普攻仍可触发「冲刺攻击」(Dash-Strike)
+    pub dash_strike_window: f32,
     pub sprinting: bool,
     pub combo_step: u8,
     pub combo_reset_timer: f32,
@@ -245,6 +396,7 @@ pub struct Player {
     pub flash_timer: f32,
     pub charge_time: f32,
     pub charging_special: bool,
+    pub charging_cast: bool,
     pub cast_cooldown: f32,
     pub dash_cooldown: f32,
     pub invuln_timer: f32,
@@ -264,6 +416,12 @@ impl Default for Player {
             max_magick: 100.0,
             hex_charge: 0.0,
             hex_max_charge: 100.0,
+            death_defiances: 0,
+            max_death_defiances: 1,
+            dash_charges: 2,
+            max_dash_charges: 2,
+            dash_recharge_timer: 0.0,
+            dash_strike_window: 0.0,
             sprinting: false,
             combo_step: 0,
             combo_reset_timer: 0.0,
@@ -272,6 +430,7 @@ impl Default for Player {
             flash_timer: 0.0,
             charge_time: 0.0,
             charging_special: false,
+            charging_cast: false,
             cast_cooldown: 0.0,
             dash_cooldown: 0.0,
             invuln_timer: 0.0,
@@ -302,16 +461,31 @@ pub enum CombatEvent {
         damage: f32,
         armored: bool,
         heavy: bool,
+        backstab: bool,
+        crit: bool,
         element_tag: HitElement,
     },
+    WallSlam { pos: Vec2, damage: f32 },
+    DeathDefiance { pos: Vec2, remaining: u8 },
     LightningArc { from: Vec2, to: Vec2 },
     FireDetonate { pos: Vec2, radius: f32 },
+    OmegaCastDetonate { pos: Vec2, radius: f32 },
+    HazardDetonate { pos: Vec2, radius: f32 },
     ArmorBreak { enemy_id: u32, pos: Vec2 },
     EnemyKilled { enemy_id: u32, kind: EnemyKind, pos: Vec2 },
     PlayerHit { pos: Vec2, damage: f32 },
-    CastPlaced { pos: Vec2, radius: f32, is_fire: bool, is_thunder: bool, is_wood: bool },
+    CastPlaced {
+        pos: Vec2,
+        radius: f32,
+        is_fire: bool,
+        is_thunder: bool,
+        is_wood: bool,
+        is_omega: bool,
+    },
     HexCast { pos: Vec2, radius: f32 },
     BossAssist { pos: Vec2, label: &'static str },
+    WaveIncoming { wave: u8, total_waves: u8 },
+    PickupSpawned { pos: Vec2, reward: DoorReward },
     RoomCleared { room_name: String, reward: DoorReward },
     RoomEntered { depth: u32, total: u32, name: String },
 }
@@ -328,6 +502,7 @@ pub enum HitElement {
 pub struct DamageLogEntry {
     pub source: SourceKind,
     pub total: f32,
+    pub is_crit: bool,
     pub steps: Vec<DamageTraceStep>,
 }
 
@@ -339,6 +514,8 @@ pub struct TargetDamageFlags {
     pub vulnerable: bool,
     pub slowed: bool,
     pub burning: bool,
+    pub backstab: bool,
+    pub is_dash_strike: bool,
 }
 
 pub struct CombatSandbox {
@@ -349,6 +526,7 @@ pub struct CombatSandbox {
     pub doors: Vec<ExitDoor>,
     pub doors_unlocked: bool,
     pub room_reward_granted: bool,
+    pub pending_pickup: Option<RoomPickup>,
     pub shop_offers: Vec<ShopOffer>,
     pub npc_resolved: bool,
     pub coins: u32,
@@ -358,6 +536,12 @@ pub struct CombatSandbox {
     pub player: Player,
     pub enemies: Vec<Enemy>,
     pub projectiles: Vec<Projectile>,
+    pub player_projectiles: Vec<PlayerProjectile>,
+    pub hazard_zones: Vec<HazardZone>,
+    pub pending_spawns: Vec<PendingSpawn>,
+    pub pending_waves: Vec<Vec<(EnemyKind, Vec2, f32)>>,
+    pub current_wave: u8,
+    pub total_waves: u8,
     pub cast_zones: Vec<CastZone>,
     pub ink_puddles: Vec<InkPuddle>,
     pub fire_patches: Vec<FirePatch>,
@@ -371,18 +555,25 @@ pub struct CombatSandbox {
     pub draft_options: Vec<DraftOption>,
     pub draft_pending: bool,
     pub draft_filter_god: Option<String>,
+    pub hammers: Vec<WeaponHammerId>,
+    pub hammer_options: Vec<WeaponHammerId>,
+    pub hammer_pending: bool,
+    pub pom_options: Vec<String>,
+    pub pom_pending: bool,
     pub rerolls_left: u32,
     pub damage_logs: VecDeque<DamageLogEntry>,
     pub god_mode: bool,
     pub infinite_magick: bool,
 
-    // Stage 4: 忘川茶肆 Hub / 优先级对话 / 命格符盘 / 人间香火 & 天劫契 / 双存档
+    // 忘川茶肆可走动庭院 Hub / 优先级对话 / 命格符盘 / 练功木桩 DPS / 双存档
     pub arcana_catalog: Vec<ArcanaCard>,
     pub arcana_board: ArcanaBoard,
     pub meta_settings: MetaSettings,
     pub dialogues: Vec<DialogueEntry>,
     pub active_dialogue: Option<(DialogueEntry, usize)>,
     pub arcana_open: bool,
+    pub weapon_rack_open: bool,
+    pub hub_overview_open: bool,
     pub save_dirty_meta: bool,
     pub save_dirty_run: bool,
     pub weapon_aspect: WeaponAspectId,
@@ -390,11 +581,15 @@ pub struct CombatSandbox {
     pub hex_catalog: Vec<HexNode>,
     pub hex_tree: HexTreeState,
     pub hex_tree_open: bool,
+    pub hub_clock: f32,
+    pub dummy_damage_history: VecDeque<(f32, f32)>,
+    pub dummy_dps: f32,
 }
 
 impl CombatSandbox {
     pub const CHARGE_THRESHOLD: f32 = 0.42;
     pub const OMEGA_MAGICK_COST: f32 = 25.0;
+    pub const OMEGA_CAST_MAGICK_COST: f32 = 20.0;
     pub const CAST_MAGICK_COST: f32 = 10.0;
 
     /// 用显式数据构造（测试 / 生产注入路径）
@@ -415,6 +610,7 @@ impl CombatSandbox {
             doors: Vec::new(),
             doors_unlocked: false,
             room_reward_granted: false,
+            pending_pickup: None,
             shop_offers: Vec::new(),
             npc_resolved: false,
             coins: 35,
@@ -423,6 +619,12 @@ impl CombatSandbox {
             player: Player::default(),
             enemies: Vec::new(),
             projectiles: Vec::new(),
+            player_projectiles: Vec::new(),
+            hazard_zones: Vec::new(),
+            pending_spawns: Vec::new(),
+            pending_waves: Vec::new(),
+            current_wave: 1,
+            total_waves: 1,
             cast_zones: Vec::new(),
             ink_puddles: Vec::new(),
             fire_patches: Vec::new(),
@@ -435,6 +637,11 @@ impl CombatSandbox {
             draft_options: Vec::new(),
             draft_pending: false,
             draft_filter_god: None,
+            hammers: Vec::new(),
+            hammer_options: Vec::new(),
+            hammer_pending: false,
+            pom_options: Vec::new(),
+            pom_pending: false,
             rerolls_left: 3,
             damage_logs: VecDeque::with_capacity(24),
             god_mode: false,
@@ -445,6 +652,8 @@ impl CombatSandbox {
             dialogues: data.dialogues,
             active_dialogue: None,
             arcana_open: false,
+            weapon_rack_open: false,
+            hub_overview_open: false,
             save_dirty_meta: false,
             save_dirty_run: false,
             weapon_aspect: WeaponAspectId::default(),
@@ -452,8 +661,12 @@ impl CombatSandbox {
             hex_catalog: data.hex_tree,
             hex_tree: HexTreeState::default(),
             hex_tree_open: false,
+            hub_clock: 0.0,
+            dummy_damage_history: VecDeque::with_capacity(32),
+            dummy_dps: 0.0,
         };
         s.apply_arcana_bonuses_to_fresh_run();
+        s.setup_hub_courtyard();
         s
     }
 
@@ -464,12 +677,438 @@ impl CombatSandbox {
         Self::from_data(seed, data)
     }
 
+    pub fn has_hammer(&self, id: WeaponHammerId) -> bool {
+        self.hammers.contains(&id)
+    }
+
     pub fn effective_damage_reduction(&self) -> f32 {
         let mut dr = self.meta_settings.damage_reduction();
-        if let Some(r) = self.boons.rarity_of("earth_fortress") {
-            dr += 0.20 * r.multiplier();
+        if let Some(p) = self.boons.power_of("earth_fortress") {
+            dr += 0.20 * p;
         }
         dr.min(0.85)
+    }
+
+    /// 忘川茶肆可走动庭院：放置练功木桩（Skelly），清屏战斗残留，玩家可自由走位练招与交互
+    pub fn setup_hub_courtyard(&mut self) {
+        self.enemies.clear();
+        self.projectiles.clear();
+        self.player_projectiles.clear();
+        self.hazard_zones.clear();
+        self.pending_spawns.clear();
+        self.pending_waves.clear();
+        self.current_wave = 1;
+        self.total_waves = 1;
+        self.cast_zones.clear();
+        self.ink_puddles.clear();
+        self.fire_patches.clear();
+        self.doors.clear();
+        self.doors_unlocked = false;
+        self.pending_pickup = None;
+        self.shop_offers.clear();
+        self.npc_resolved = false;
+        self.current_room = RoomTemplate {
+            id: "hub_courtyard".into(),
+            name: "忘川茶肆 · 往生渡庭院".into(),
+            kind: RoomKind::Npc,
+            player_spawn: Vec2::new(0.0, -90.0),
+            enemy_spawns: vec![Vec2::new(260.0, -25.0)],
+            obstacles: Vec::new(),
+            lanterns: vec![
+                Vec2::new(-380.0, 210.0),
+                Vec2::new(380.0, 210.0),
+                Vec2::new(-380.0, -195.0),
+                Vec2::new(380.0, -195.0),
+            ],
+        };
+        self.player.pos = Vec2::new(0.0, -90.0);
+        self.player.vel = Vec2::ZERO;
+        self.player.facing = Vec2::Y;
+        self.player.hp = self.player.max_hp;
+        self.player.magick = self.player.max_magick;
+        self.player.dash_charges = self.player.max_dash_charges;
+        self.player.action = None;
+        self.dummy_damage_history.clear();
+        self.dummy_dps = 0.0;
+        // 在右侧演武坪放置不死「练功木桩」（对标哈迪斯骨头人 Skelly）
+        self.spawn_enemy(EnemyKind::TrainingDummy, Vec2::new(285.0, -35.0), 1.0);
+    }
+
+    pub fn hub_stations(&self, has_run_save: bool) -> Vec<HubStation> {
+        let mut list = vec![
+            HubStation {
+                id: HubStationId::GateUnderworld,
+                pos: Vec2::new(-185.0, 248.0),
+                label: "启程 · 下行闯九幽（鬼市灯街）",
+                radius: 56.0,
+            },
+            HubStation {
+                id: HubStationId::GateHeaven,
+                pos: Vec2::new(185.0, 248.0),
+                label: "启程 · 上行登天门（纸扎荒村）",
+                radius: 56.0,
+            },
+            HubStation {
+                id: HubStationId::WeaponRack,
+                pos: Vec2::new(-365.0, -45.0),
+                label: "欧冶子炉台 · 切换法器",
+                radius: 56.0,
+            },
+            HubStation {
+                id: HubStationId::ArcanaAltar,
+                pos: Vec2::new(-365.0, 105.0),
+                label: "命格神坛 · 符盘与天劫契",
+                radius: 56.0,
+            },
+            HubStation {
+                id: HubStationId::Npc("mengpo"),
+                pos: Vec2::new(-165.0, 75.0),
+                label: "与「孟婆」交谈",
+                radius: 50.0,
+            },
+            HubStation {
+                id: HubStationId::Npc("wenpan"),
+                pos: Vec2::new(-175.0, -175.0),
+                label: "与「文判官」交谈",
+                radius: 50.0,
+            },
+            HubStation {
+                id: HubStationId::Npc("ouyezi"),
+                pos: Vec2::new(-285.0, -145.0),
+                label: "与「欧冶子残魂」交谈",
+                radius: 50.0,
+            },
+            HubStation {
+                id: HubStationId::Npc("guanxing"),
+                pos: Vec2::new(150.0, 100.0),
+                label: "与「观星道人」交谈",
+                radius: 50.0,
+            },
+        ];
+        if has_run_save {
+            list.push(HubStation {
+                id: HubStationId::ResumeRun,
+                pos: Vec2::new(0.0, 125.0),
+                label: "引魂灯 · 断点续玩",
+                radius: 54.0,
+            });
+        }
+        list
+    }
+
+    pub fn npc_has_unread_dialogue(&self, npc_id: &str) -> bool {
+        has_unread_priority(npc_id, &self.facts, &self.dialogues)
+    }
+
+    pub fn shop_pedestal_positions(&self) -> Vec<Vec2> {
+        let n = self.shop_offers.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let spacing = 148.0;
+        let start_x = -spacing * (n.saturating_sub(1) as f32) * 0.5;
+        (0..n)
+            .map(|i| Vec2::new(start_x + i as f32 * spacing, 20.0))
+            .collect()
+    }
+
+    pub fn nearest_interactable(&self, has_run_save: bool) -> Option<WorldInteractable> {
+        if self.state_stack.is_combat_paused() || self.state_stack.flow == RunFlow::Settlement {
+            return None;
+        }
+        let p = self.player.pos;
+
+        if self.state_stack.flow == RunFlow::Hub {
+            return self
+                .hub_stations(has_run_save)
+                .into_iter()
+                .filter_map(|st| {
+                    let d = p.distance(st.pos);
+                    (d <= st.radius + 26.0).then_some((d, st))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, st)| WorldInteractable::HubStation {
+                    id: st.id,
+                    pos: st.pos,
+                    label: st.label,
+                });
+        }
+
+        // 1. 优先房间奖励拾取物（哈迪斯先拿奖励再开门）
+        if let Some(pickup) = &self.pending_pickup {
+            if p.distance(pickup.pos) <= 78.0 {
+                return Some(WorldInteractable::Pickup {
+                    pos: pickup.pos,
+                    reward: pickup.reward,
+                });
+            }
+        }
+
+        // 2. 商店货摊实体台座
+        if self.state_stack.flow == RunFlow::RoomShop {
+            let positions = self.shop_pedestal_positions();
+            if let Some((_, idx, pos, offer)) = self
+                .shop_offers
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| !o.sold)
+                .filter_map(|(i, o)| {
+                    let pos = *positions.get(i)?;
+                    let d = p.distance(pos);
+                    (d <= 72.0).then_some((d, i, pos, o))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            {
+                return Some(WorldInteractable::ShopOffer {
+                    index: idx,
+                    pos,
+                    name: offer.name,
+                    cost: offer.cost,
+                });
+            }
+        }
+
+        // 3. 奇遇房间 NPC
+        if self.state_stack.flow == RunFlow::RoomNpc && !self.npc_resolved {
+            let npc_pos = Vec2::new(0.0, 25.0);
+            if p.distance(npc_pos) <= 84.0 {
+                return Some(WorldInteractable::NpcEncounter { pos: npc_pos });
+            }
+        }
+
+        // 4. 已解锁的出口房门
+        if self.doors_unlocked {
+            if let Some((_, d)) = self
+                .doors
+                .iter()
+                .filter_map(|door| {
+                    let dist = p.distance(door.pos);
+                    (dist <= 78.0).then_some((dist, door))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            {
+                return Some(WorldInteractable::Door {
+                    index: d.index,
+                    pos: d.pos,
+                    reward: d.reward,
+                    next_kind: d.next_kind,
+                });
+            }
+        }
+
+        None
+    }
+
+    pub fn interact(&mut self, has_run_save: bool) -> Option<InteractOutcome> {
+        let target = self.nearest_interactable(has_run_save)?;
+        match target {
+            WorldInteractable::Pickup { .. } => {
+                self.claim_pending_pickup();
+                Some(InteractOutcome::Consumed)
+            }
+            WorldInteractable::Door { index, .. } => {
+                let _ = self.enter_door(index);
+                self.save_dirty_run = true;
+                Some(InteractOutcome::Consumed)
+            }
+            WorldInteractable::ShopOffer { index, .. } => {
+                self.buy_shop_offer(index);
+                Some(InteractOutcome::Consumed)
+            }
+            WorldInteractable::NpcEncounter { .. } => {
+                // 奇遇房交互：弹出茶棚二选一由 overlay 接管（或由 UI 直接渲染）
+                None
+            }
+            WorldInteractable::HubStation { id, .. } => match id {
+                HubStationId::WeaponRack => {
+                    self.open_weapon_rack();
+                    Some(InteractOutcome::Consumed)
+                }
+                HubStationId::ArcanaAltar => {
+                    self.open_arcana_board();
+                    Some(InteractOutcome::Consumed)
+                }
+                HubStationId::Npc(npc_id) => {
+                    self.open_npc_dialogue(npc_id);
+                    Some(InteractOutcome::Consumed)
+                }
+                HubStationId::GateUnderworld => {
+                    self.start_run_on_route(RouteId::Underworld);
+                    Some(InteractOutcome::Consumed)
+                }
+                HubStationId::GateHeaven => {
+                    self.start_run_on_route(RouteId::HeavenGate);
+                    Some(InteractOutcome::Consumed)
+                }
+                HubStationId::ResumeRun => Some(InteractOutcome::ResumeRunRequested),
+            },
+        }
+    }
+
+    /// 拾取当前房间的实体奖励并解锁出口房门
+    pub fn claim_pending_pickup(&mut self) -> bool {
+        let Some(pickup) = self.pending_pickup.take() else {
+            return false;
+        };
+        match pickup.reward {
+            DoorReward::BoonThunder => self.open_boon_draft(Some("thunder")),
+            DoorReward::BoonStove => self.open_boon_draft(Some("stove")),
+            DoorReward::BoonDragon => self.open_boon_draft(Some("dragon")),
+            DoorReward::BoonWood => self.open_boon_draft(Some("wood")),
+            DoorReward::BoonEarth => self.open_boon_draft(Some("earth")),
+            DoorReward::BoonMoon => self.open_boon_draft(Some("moon")),
+            DoorReward::CentaurHeart => {
+                self.player.max_hp += 25.0;
+                self.player.hp = (self.player.hp + 25.0).min(self.player.max_hp);
+            }
+            DoorReward::PomOfPower => {
+                if self.boons.owned.is_empty() {
+                    // 尚未拥有神敕时自动转为本路线神敕三选一，绝不空奖
+                    self.open_boon_draft_for_route();
+                } else {
+                    self.open_pom_upgrade();
+                }
+            }
+            DoorReward::DaedalusHammer => {
+                self.open_hammer_draft();
+            }
+            DoorReward::IncenseCoin => self.coins += 55,
+            DoorReward::HealTea => {
+                self.player.hp = (self.player.hp + 45.0).min(self.player.max_hp);
+            }
+            _ => {}
+        }
+        self.doors_unlocked = true;
+        self.doors = self.director.generate_doors(&mut self.rng);
+        self.save_dirty_run = true;
+        true
+    }
+
+    pub fn open_hammer_draft(&mut self) {
+        let mut pool: Vec<WeaponHammerId> = WeaponHammerId::ALL
+            .iter()
+            .copied()
+            .filter(|h| !self.hammers.contains(h))
+            .collect();
+        pool.shuffle(&mut self.rng.boon);
+        pool.truncate(3);
+        if pool.is_empty() {
+            self.coins += 60;
+            return;
+        }
+        self.hammer_options = pool;
+        self.hammer_pending = true;
+        if self.state_stack.top_overlay() != Some(Overlay::HammerDraft) {
+            self.state_stack.push_overlay(Overlay::HammerDraft);
+        }
+    }
+
+    pub fn pick_hammer(&mut self, idx: usize) -> bool {
+        if idx >= self.hammer_options.len() {
+            return false;
+        }
+        let chosen = self.hammer_options.remove(idx);
+        if !self.hammers.contains(&chosen) {
+            self.hammers.push(chosen);
+            if chosen == WeaponHammerId::PhantomStep {
+                self.player.max_dash_charges = self.player.max_dash_charges.saturating_add(1).min(3);
+                self.player.dash_charges = self.player.max_dash_charges;
+            }
+        }
+        self.hammer_options.clear();
+        self.hammer_pending = false;
+        if self.state_stack.top_overlay() == Some(Overlay::HammerDraft) {
+            self.state_stack.pop_overlay();
+        }
+        self.save_dirty_run = true;
+        true
+    }
+
+    pub fn close_hammer_draft(&mut self) {
+        self.hammer_options.clear();
+        self.hammer_pending = false;
+        if self.state_stack.top_overlay() == Some(Overlay::HammerDraft) {
+            self.state_stack.pop_overlay();
+        }
+    }
+
+    pub fn open_pom_upgrade(&mut self) {
+        let mut ids: Vec<String> = self.boons.owned.iter().map(|b| b.id.clone()).collect();
+        ids.shuffle(&mut self.rng.boon);
+        ids.truncate(3);
+        if ids.is_empty() {
+            return;
+        }
+        self.pom_options = ids;
+        self.pom_pending = true;
+        if self.state_stack.top_overlay() != Some(Overlay::PomUpgrade) {
+            self.state_stack.push_overlay(Overlay::PomUpgrade);
+        }
+    }
+
+    pub fn pick_pom_upgrade(&mut self, idx: usize) -> bool {
+        if idx >= self.pom_options.len() {
+            return false;
+        }
+        let id = self.pom_options.remove(idx);
+        self.boons.upgrade_level(&id);
+        self.pom_options.clear();
+        self.pom_pending = false;
+        if self.state_stack.top_overlay() == Some(Overlay::PomUpgrade) {
+            self.state_stack.pop_overlay();
+        }
+        self.save_dirty_run = true;
+        true
+    }
+
+    pub fn close_pom_upgrade(&mut self) {
+        self.pom_options.clear();
+        self.pom_pending = false;
+        if self.state_stack.top_overlay() == Some(Overlay::PomUpgrade) {
+            self.state_stack.pop_overlay();
+        }
+    }
+
+    pub fn open_arcana_board(&mut self) {
+        self.arcana_open = true;
+        if self.state_stack.top_overlay() != Some(Overlay::ArcanaBoard) {
+            self.state_stack.push_overlay(Overlay::ArcanaBoard);
+        }
+    }
+
+    pub fn close_arcana_board(&mut self) {
+        self.arcana_open = false;
+        if self.state_stack.top_overlay() == Some(Overlay::ArcanaBoard) {
+            self.state_stack.pop_overlay();
+        }
+    }
+
+    pub fn open_weapon_rack(&mut self) {
+        self.weapon_rack_open = true;
+        if self.state_stack.top_overlay() != Some(Overlay::WeaponRack) {
+            self.state_stack.push_overlay(Overlay::WeaponRack);
+        }
+    }
+
+    pub fn close_weapon_rack(&mut self) {
+        self.weapon_rack_open = false;
+        if self.state_stack.top_overlay() == Some(Overlay::WeaponRack) {
+            self.state_stack.pop_overlay();
+        }
+    }
+
+    pub fn toggle_hub_overview(&mut self) {
+        if self.hub_overview_open {
+            self.hub_overview_open = false;
+            if self.state_stack.top_overlay() == Some(Overlay::HubOverview) {
+                self.state_stack.pop_overlay();
+            }
+        } else {
+            self.hub_overview_open = true;
+            if self.state_stack.top_overlay() != Some(Overlay::HubOverview) {
+                self.state_stack.push_overlay(Overlay::HubOverview);
+            }
+        }
     }
 
     pub fn open_hex_tree(&mut self) {
@@ -505,8 +1144,10 @@ impl CombatSandbox {
         let mut max_hp = 100.0;
         let mut rerolls = 3;
         let mut coins = 35;
+        let mut max_dd: u8 = 1;
         if self.arcana_board.is_equipped("arcana_vitality") {
             max_hp += 35.0;
+            max_dd = 2;
         }
         if self.arcana_board.is_equipped("arcana_dice") {
             rerolls += 2;
@@ -516,6 +1157,7 @@ impl CombatSandbox {
         }
         self.player.max_hp = max_hp;
         self.player.hp = max_hp;
+        self.player.max_death_defiances = max_dd;
         self.rerolls_left = rerolls;
         self.coins = coins;
     }
@@ -532,6 +1174,10 @@ impl CombatSandbox {
         self.player = Player::default();
         self.enemies.clear();
         self.projectiles.clear();
+        self.player_projectiles.clear();
+        self.hazard_zones.clear();
+        self.pending_spawns.clear();
+        self.pending_waves.clear();
         self.cast_zones.clear();
         self.ink_puddles.clear();
         self.fire_patches.clear();
@@ -543,12 +1189,21 @@ impl CombatSandbox {
         self.draft_options.clear();
         self.draft_pending = false;
         self.draft_filter_god = None;
+        self.hammers.clear();
+        self.hammer_options.clear();
+        self.hammer_pending = false;
+        self.pom_options.clear();
+        self.pom_pending = false;
         self.damage_logs.clear();
         self.active_dialogue = None;
         self.arcana_open = false;
+        self.weapon_rack_open = false;
+        self.hub_overview_open = false;
         self.hex_tree = HexTreeState::default();
         self.hex_tree_open = false;
         self.apply_arcana_bonuses_to_fresh_run();
+        // 正式开局赋予「逆天改命」（对标哈迪斯死里逃生，默认 1 次，镶嵌阳寿命格符为 2 次）
+        self.player.death_defiances = self.player.max_death_defiances;
         self.current_room = self.director.pick_template(RoomKind::Combat, &mut self.rng);
         self.setup_current_room();
         self.save_dirty_meta = true;
@@ -557,17 +1212,18 @@ impl CombatSandbox {
 
     pub fn return_to_hub(&mut self) {
         self.state_stack = GameStateStack::new(RunFlow::Hub);
-        self.enemies.clear();
-        self.projectiles.clear();
-        self.cast_zones.clear();
-        self.ink_puddles.clear();
-        self.fire_patches.clear();
-        self.doors.clear();
-        self.doors_unlocked = false;
         self.draft_pending = false;
         self.draft_options.clear();
+        self.hammer_pending = false;
+        self.hammer_options.clear();
+        self.pom_pending = false;
+        self.pom_options.clear();
         self.active_dialogue = None;
         self.arcana_open = false;
+        self.weapon_rack_open = false;
+        self.hub_overview_open = false;
+        self.hex_tree_open = false;
+        self.setup_hub_courtyard();
         self.save_dirty_meta = true;
     }
 
@@ -665,10 +1321,13 @@ impl CombatSandbox {
             max_hp: self.player.max_hp,
             magick: Some(self.player.magick),
             hex_charge: self.player.hex_charge,
+            death_defiances: self.player.death_defiances,
+            max_death_defiances: self.player.max_death_defiances,
             coins: self.coins,
             kills: self.kills,
             rerolls_left: self.rerolls_left,
             weapon_aspect: self.weapon_aspect,
+            hammers: self.hammers.clone(),
             hex_tree: self.hex_tree.clone(),
             boons: self.boons.owned.clone(),
         }
@@ -678,6 +1337,7 @@ impl CombatSandbox {
         self.rng = SeededRngSet::from_seed(save.seed);
         self.selected_route = save.route;
         self.weapon_aspect = save.weapon_aspect;
+        self.hammers = save.hammers;
         self.hex_tree = save.hex_tree;
         self.hex_tree_open = false;
         self.director.enter_biome(save.biome);
@@ -694,6 +1354,12 @@ impl CombatSandbox {
             self.player.magick = m.clamp(0.0, self.player.max_magick);
         }
         self.player.hex_charge = save.hex_charge.clamp(0.0, self.player.hex_max_charge);
+        self.player.max_death_defiances = save.max_death_defiances.max(1);
+        self.player.death_defiances = save.death_defiances.min(self.player.max_death_defiances);
+        if self.has_hammer(WeaponHammerId::PhantomStep) {
+            self.player.max_dash_charges = 3;
+            self.player.dash_charges = 3;
+        }
         let kind = if self.director.depth >= self.director.total_rooms {
             RoomKind::Boss
         } else {
@@ -725,17 +1391,26 @@ impl CombatSandbox {
     fn setup_current_room(&mut self) -> Vec<CombatEvent> {
         self.enemies.clear();
         self.projectiles.clear();
+        self.player_projectiles.clear();
+        self.hazard_zones.clear();
+        self.pending_spawns.clear();
+        self.pending_waves.clear();
+        self.current_wave = 1;
+        self.total_waves = 1;
         self.cast_zones.clear();
         self.ink_puddles.clear();
         self.fire_patches.clear();
         self.doors.clear();
         self.doors_unlocked = false;
         self.room_reward_granted = false;
+        self.pending_pickup = None;
         self.shop_offers.clear();
         self.npc_resolved = false;
         self.player.pos = self.current_room.player_spawn;
         self.player.vel = Vec2::ZERO;
         self.player.facing = Vec2::Y;
+        self.player.dash_charges = self.player.max_dash_charges;
+        self.player.dash_recharge_timer = 0.0;
 
         self.state_stack.overlays.clear();
         self.state_stack.flow = match self.current_room.kind {
@@ -749,24 +1424,43 @@ impl CombatSandbox {
         match self.current_room.kind {
             RoomKind::Combat => {
                 let count = (3 + (depth / 2)).min(self.current_room.enemy_spawns.len() as u32);
-                // 按路线选杂兵池：Route B 用各自生态区的特色兵种
                 let (light, heavy) = self.minion_pool_for_biome();
+                let scale = 1.0 + depth as f32 * 0.08;
                 for i in 0..count as usize {
                     let pos = self.current_room.enemy_spawns[i];
                     let is_heavy = i == count as usize - 1 || (depth >= 4 && i % 2 == 1);
                     let kind = if is_heavy { heavy } else { light };
-                    self.spawn_enemy(kind, pos, 1.0 + depth as f32 * 0.08);
+                    self.spawn_enemy(kind, pos, scale);
+                }
+                // 哈迪斯多波次体验：第 2 室起增加第 2 波增援（带 0.85s 地面召唤预警圈）
+                if depth >= 2 && self.current_room.enemy_spawns.len() >= 2 {
+                    let mut wave2 = Vec::new();
+                    let w2_count = (2 + (depth / 3)).min(self.current_room.enemy_spawns.len() as u32) as usize;
+                    for i in 0..w2_count {
+                        let pos = self.current_room.enemy_spawns[self.current_room.enemy_spawns.len() - 1 - i];
+                        let kind = if i == 0 { heavy } else { light };
+                        wave2.push((kind, pos, scale * 1.06));
+                    }
+                    self.pending_waves.push(wave2);
+                    self.total_waves = 2;
                 }
             }
             RoomKind::Elite => {
                 let spawns = self.current_room.enemy_spawns.clone();
                 let (light, heavy) = self.minion_pool_for_biome();
-                for (i, pos) in spawns.into_iter().enumerate() {
+                for (i, pos) in spawns.iter().copied().enumerate() {
                     if i == 0 {
                         self.spawn_enemy(heavy, pos, 1.55);
                     } else {
                         self.spawn_enemy(light, pos, 1.25);
                     }
+                }
+                if spawns.len() >= 2 {
+                    self.pending_waves.push(vec![
+                        (heavy, spawns[0], 1.45),
+                        (light, spawns[1], 1.25),
+                    ]);
+                    self.total_waves = 2;
                 }
             }
             RoomKind::Shop => {
@@ -790,6 +1484,13 @@ impl CombatSandbox {
                         name: "紫金卦香",
                         desc: "立即填满「镇山大印」卦象槽",
                         cost: 25,
+                        sold: false,
+                    },
+                    ShopOffer {
+                        id: "death_defiance",
+                        name: "续命阴符",
+                        desc: "补充 1 次「逆天改命」（满额时改为最大气血 +20）",
+                        cost: 65,
                         sold: false,
                     },
                 ];
@@ -850,6 +1551,7 @@ impl CombatSandbox {
         let id = self.alloc_id();
         let oath = if self.meta_settings.oath_hard_armor { 1.3 } else { 1.0 };
         let (radius, hp, armor) = match kind {
+            EnemyKind::TrainingDummy => (22.0, 99_999.0, None),
             EnemyKind::PaperGrunt => (17.0, 52.0 * scale * oath, None),
             EnemyKind::BronzeYaksha => (23.0, 92.0 * scale * oath, Some(Armor::new(62.0 * scale * oath))),
             // Route B 特色杂兵：整体比 A 线更硬，体现上行高难度
@@ -879,9 +1581,12 @@ impl CombatSandbox {
             armor,
             ai_state: EnemyAiState::Chase,
             state_timer: 0.0,
+            max_windup: 0.5,
+            pattern_step: 0,
             flash_timer: 0.0,
             attack_hit_player: false,
             slow_timer: 0.0,
+            snare_timer: 0.0,
             ink_mark_timer: 0.0,
             karma_fire_stacks: 0,
             karma_fire_tick: 0.0,
@@ -892,6 +1597,7 @@ impl CombatSandbox {
             phase2: false,
             stagger_resist_timer: 0.0,
             recent_staggers: 0,
+            hit_wall_slam_cd: 0.0,
         });
     }
 
@@ -923,6 +1629,14 @@ impl CombatSandbox {
             }
             "hex_incense" => {
                 self.player.hex_charge = self.player.hex_max_charge;
+            }
+            "death_defiance" => {
+                if self.player.death_defiances < self.player.max_death_defiances {
+                    self.player.death_defiances += 1;
+                } else {
+                    self.player.max_hp += 20.0;
+                    self.player.hp = (self.player.hp + 20.0).min(self.player.max_hp);
+                }
             }
             _ => {}
         }
@@ -1169,22 +1883,51 @@ impl CombatSandbox {
         trigger_depth: u8,
         in_fire_override: Option<bool>,
     ) -> f32 {
+        self.compute_damage_for_enemy_ext(
+            enemy_id,
+            source_kind,
+            base,
+            trigger_depth,
+            in_fire_override,
+            false,
+            false,
+        )
+        .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_damage_for_enemy_ext(
+        &mut self,
+        enemy_id: u32,
+        source_kind: SourceKind,
+        base: f32,
+        trigger_depth: u8,
+        in_fire_override: Option<bool>,
+        backstab: bool,
+        is_dash_strike: bool,
+    ) -> (f32, bool) {
         let flags = if let Some(e) = self.enemies.iter().find(|e| e.id == enemy_id) {
             let in_fire = in_fire_override.unwrap_or_else(|| self.is_in_fire_cast(e.pos, e.radius));
             TargetDamageFlags {
                 armored: e.armor.as_ref().is_some_and(|a| a.is_active()),
                 in_fire_cast: in_fire,
                 vulnerable: e.vulnerable_timer > 0.0,
-                slowed: e.slow_timer > 0.0,
+                slowed: e.slow_timer > 0.0 || e.snare_timer > 0.0,
                 burning: e.karma_fire_stacks > 0,
+                backstab,
+                is_dash_strike,
             }
         } else {
             TargetDamageFlags {
                 in_fire_cast: in_fire_override.unwrap_or(false),
+                backstab,
+                is_dash_strike,
                 ..Default::default()
             }
         };
-        self.compute_damage_with_flags(source_kind, base, trigger_depth, flags)
+        let total = self.compute_damage_with_flags(source_kind, base, trigger_depth, flags);
+        let crit = self.damage_logs.back().is_some_and(|l| l.is_crit);
+        (total, crit)
     }
 
     pub fn compute_damage_with_flags(
@@ -1204,24 +1947,30 @@ impl CombatSandbox {
         }
 
         let mut mods = Vec::new();
+        if target.is_dash_strike && self.has_hammer(WeaponHammerId::SwiftDashStrike) {
+            mods.push(DamageModifier::additive_pct("hammer_swift_dash_strike", 0.65));
+        }
         if matches!(source_kind, SourceKind::Proc) {
-            if let Some(r) = self.boons.rarity_of("thunder_arc_amp") {
-                mods.push(DamageModifier::additive_pct("thunder_arc_amp", 0.45 * r.multiplier()));
+            if let Some(p) = self.boons.power_of("thunder_arc_amp") {
+                mods.push(DamageModifier::additive_pct("thunder_arc_amp", 0.45 * p));
             }
         }
         if matches!(source_kind, SourceKind::Omega) {
-            if let Some(r) = self.boons.rarity_of("stove_omega_blast") {
-                mods.push(DamageModifier::additive_pct("stove_omega_blast", 0.45 * r.multiplier()));
+            if let Some(p) = self.boons.power_of("stove_omega_blast") {
+                mods.push(DamageModifier::additive_pct("stove_omega_blast", 0.45 * p));
+            }
+            if target.armored && self.has_hammer(WeaponHammerId::RapidOmega) {
+                mods.push(DamageModifier::additive_pct("hammer_rapid_omega", 0.55));
             }
         }
         if matches!(source_kind, SourceKind::Primary) {
-            if let Some(r) = self.boons.rarity_of("dragon_attack") {
-                mods.push(DamageModifier::additive_pct("dragon_attack", 0.25 * r.multiplier()));
+            if let Some(p) = self.boons.power_of("dragon_attack") {
+                mods.push(DamageModifier::additive_pct("dragon_attack", 0.25 * p));
             }
         }
         if matches!(source_kind, SourceKind::Cast | SourceKind::Proc) {
-            if let Some(r) = self.boons.rarity_of("wood_bloom") {
-                mods.push(DamageModifier::additive_pct("wood_bloom", 0.30 * r.multiplier()));
+            if let Some(p) = self.boons.power_of("wood_bloom") {
+                mods.push(DamageModifier::additive_pct("wood_bloom", 0.30 * p));
             }
         }
         if matches!(source_kind, SourceKind::Omega | SourceKind::Hex)
@@ -1230,13 +1979,13 @@ impl CombatSandbox {
             mods.push(DamageModifier::additive_pct("arcana_seal", 0.25));
         }
         if matches!(source_kind, SourceKind::Special) {
-            if let Some(r) = self.boons.rarity_of("earth_special") {
-                mods.push(DamageModifier::additive_pct("earth_special", 0.40 * r.multiplier()));
+            if let Some(p) = self.boons.power_of("earth_special") {
+                mods.push(DamageModifier::additive_pct("earth_special", 0.40 * p));
             }
         }
         if matches!(source_kind, SourceKind::Omega | SourceKind::Hex) {
-            if let Some(r) = self.boons.rarity_of("earth_tremor") {
-                mods.push(DamageModifier::additive_pct("earth_tremor", 0.35 * r.multiplier()));
+            if let Some(p) = self.boons.power_of("earth_tremor") {
+                mods.push(DamageModifier::additive_pct("earth_tremor", 0.35 * p));
             }
         }
         // 地火熔岩（M-08 修正）：仅特技与镇山大印对业火灼烧目标生效，完整进入管线与 Trace
@@ -1252,32 +2001,23 @@ impl CombatSandbox {
             mods.push(DamageModifier::mult("infusion_five_elements", 1.35));
         }
         if target.slowed {
-            if let Some(r) = self.boons.rarity_of("dragon_wall_slam") {
-                mods.push(DamageModifier::mult(
-                    "dragon_wall_slam",
-                    1.0 + 0.22 * r.multiplier(),
-                ));
+            if let Some(p) = self.boons.power_of("dragon_wall_slam") {
+                mods.push(DamageModifier::mult("dragon_wall_slam", 1.0 + 0.22 * p));
             }
             if self.boons.has_boon("duo_earth_water_mud") {
                 mods.push(DamageModifier::mult("duo_earth_water_mud", 1.30));
             }
         }
         if target.armored {
-            if let Some(r) = self.boons.rarity_of("thunder_crack_armor") {
-                mods.push(DamageModifier::additive_pct("thunder_crack_armor", 0.35 * r.multiplier()));
+            if let Some(p) = self.boons.power_of("thunder_crack_armor") {
+                mods.push(DamageModifier::additive_pct("thunder_crack_armor", 0.35 * p));
             }
             if matches!(source_kind, SourceKind::Special) {
-                if let Some(r) = self.boons.rarity_of("thunder_special") {
-                    mods.push(DamageModifier::mult(
-                        "thunder_special_crack",
-                        1.0 + 0.50 * r.multiplier(),
-                    ));
+                if let Some(p) = self.boons.power_of("thunder_special") {
+                    mods.push(DamageModifier::mult("thunder_special_crack", 1.0 + 0.50 * p));
                 }
-                if let Some(r) = self.boons.rarity_of("earth_special") {
-                    mods.push(DamageModifier::mult(
-                        "earth_special_crack",
-                        1.0 + 0.40 * r.multiplier(),
-                    ));
+                if let Some(p) = self.boons.power_of("earth_special") {
+                    mods.push(DamageModifier::mult("earth_special_crack", 1.0 + 0.40 * p));
                 }
             }
             if matches!(source_kind, SourceKind::Hex) && self.hex_tree.seal_armor_mult() > 1.0 {
@@ -1287,15 +2027,24 @@ impl CombatSandbox {
         if target.in_fire_cast {
             let shred = self
                 .boons
-                .rarity_of("stove_cast")
-                .map_or(1.25, |r| 1.0 + 0.25 * r.multiplier());
+                .power_of("stove_cast")
+                .map_or(1.25, |p| 1.0 + 0.25 * p);
             mods.push(DamageModifier::final_mult("stove_cast_shred", shred));
         }
         if target.vulnerable {
             mods.push(DamageModifier::final_mult("vulnerable", 1.30));
         }
-        if let Some(r) = self.boons.rarity_of("moon_crit") {
-            let chance = (0.25 * r.multiplier()).min(0.70);
+        // 哈迪斯标志性「背刺」增伤：基础 +50%，持有「背刺绝杀」神锤跃升至 +115%
+        if target.backstab {
+            let mult = if self.has_hammer(WeaponHammerId::RuthlessBackstab) {
+                2.15
+            } else {
+                1.50
+            };
+            mods.push(DamageModifier::final_mult("backstab", mult));
+        }
+        if let Some(p) = self.boons.power_of("moon_crit") {
+            let chance = (0.25 * p).min(0.70);
             if self.rng.crit.gen::<f32>() < chance {
                 ctx.is_crit = true;
                 mods.push(DamageModifier::final_mult("moon_crit", 1.70));
@@ -1310,6 +2059,7 @@ impl CombatSandbox {
         self.damage_logs.push_back(DamageLogEntry {
             source: source_kind,
             total,
+            is_crit: ctx.is_crit,
             steps: ctx.trace,
         });
 
@@ -1319,14 +2069,30 @@ impl CombatSandbox {
     pub fn tick(&mut self, input: FrameInput) -> Vec<CombatEvent> {
         let mut events = Vec::new();
 
-        if matches!(self.state_stack.flow, RunFlow::Hub | RunFlow::Settlement)
-            || self.state_stack.is_combat_paused()
-        {
+        if self.state_stack.flow == RunFlow::Settlement || self.state_stack.is_combat_paused() {
             return events;
+        }
+
+        let in_hub = self.state_stack.flow == RunFlow::Hub;
+        if in_hub {
+            self.hub_clock += FIXED_DT;
+            while let Some((t, _)) = self.dummy_damage_history.front() {
+                if self.hub_clock - *t > 3.0 {
+                    self.dummy_damage_history.pop_front();
+                } else {
+                    break;
+                }
+            }
+            let sum: f32 = self.dummy_damage_history.iter().map(|(_, d)| *d).sum();
+            self.dummy_dps = sum / 3.0;
         }
 
         let can_start_charge = self.player.action.is_none()
             && self.player.magick >= Self::OMEGA_MAGICK_COST;
+        let can_charge_cast = self.player.action.is_none()
+            && self.player.cast_cooldown <= 0.0
+            && self.player.magick >= Self::OMEGA_CAST_MAGICK_COST;
+
         if input.attack_pressed && !(can_start_charge && input.attack_held) {
             self.player
                 .input_buffer
@@ -1337,7 +2103,7 @@ impl CombatSandbox {
                 .input_buffer
                 .push(ActionInput::Special, InputBuffer::DEFAULT_FRAMES);
         }
-        if input.cast_pressed {
+        if input.cast_pressed && !(can_charge_cast && input.cast_held) {
             self.player
                 .input_buffer
                 .push(ActionInput::Cast, InputBuffer::DEFAULT_FRAMES);
@@ -1367,21 +2133,64 @@ impl CombatSandbox {
         self.tick_ink_puddles();
         self.tick_fire_patches(&mut events);
         self.tick_cast_zones(&mut events);
+        self.tick_player_projectiles(world_dt, &mut events);
+        self.tick_pending_spawns(world_dt, &mut events);
+        self.tick_hazard_zones(world_dt, &mut events);
         self.tick_enemies(world_dt, &mut events);
         self.tick_projectiles(world_dt, &mut events);
         self.resolve_enemy_separation();
-        self.clamp_all_entities();
+        self.clamp_all_entities(&mut events);
         self.cleanup_dead_enemies(&mut events);
 
-        // 死亡结算
-        if self.player.hp <= 0.0 && !self.god_mode {
-            self.finish_run(false);
+        if in_hub {
+            // 茶肆庭院内练功木桩永生，回满并保持在演武坪
+            if let Some(dummy) = self.enemies.iter_mut().find(|e| e.kind.is_dummy()) {
+                dummy.hp = dummy.max_hp;
+            }
             return events;
         }
 
-        // 清房结算与房门开启
-        if self.enemies.is_empty() && !self.room_reward_granted {
+        // 致命一击检测：优先触发「逆天改命」（哈迪斯死里逃生），耗尽才结算阵亡
+        if self.player.hp <= 0.0 && !self.god_mode {
+            if self.player.death_defiances > 0 {
+                self.trigger_death_defiance(&mut events);
+            } else {
+                self.finish_run(false);
+                return events;
+            }
+        }
+
+        // 多波次增援调度：当前波次仅剩 <= 1 名敌人（或清空）时召唤下一波预警圈
+        if !self.pending_waves.is_empty()
+            && self.pending_spawns.is_empty()
+            && self.enemies.len() <= 1
+        {
+            let next_wave = self.pending_waves.remove(0);
+            self.current_wave = self.current_wave.saturating_add(1);
+            events.push(CombatEvent::WaveIncoming {
+                wave: self.current_wave,
+                total_waves: self.total_waves,
+            });
+            for (kind, pos, scale) in next_wave {
+                self.pending_spawns.push(PendingSpawn {
+                    kind,
+                    pos,
+                    scale,
+                    timer: 0.85,
+                    max_timer: 0.85,
+                });
+            }
+        }
+
+        // 清房结算：需所有波次与召唤圈全部清空
+        if self.enemies.is_empty()
+            && self.pending_spawns.is_empty()
+            && self.pending_waves.is_empty()
+            && !self.room_reward_granted
+        {
             self.room_reward_granted = true;
+            self.hazard_zones.clear();
+            self.projectiles.clear();
             if self.current_room.kind == RoomKind::Boss {
                 match self.director.biome {
                     BiomeId::GhostMarket => self.facts.set_flag("cleared_biome_1"),
@@ -1426,40 +2235,158 @@ impl CombatSandbox {
                     room_name: self.current_room.name.clone(),
                     reward,
                 });
-                match reward {
-                    // 生态区首房：没有门预告，也没有隐藏奖励（开门见下一批门即可）
-                    DoorReward::NoReward => {}
-                    DoorReward::BoonThunder => self.open_boon_draft(Some("thunder")),
-                    DoorReward::BoonStove => self.open_boon_draft(Some("stove")),
-                    DoorReward::BoonDragon => self.open_boon_draft(Some("dragon")),
-                    DoorReward::BoonWood => self.open_boon_draft(Some("wood")),
-                    DoorReward::BoonEarth => self.open_boon_draft(Some("earth")),
-                    DoorReward::BoonMoon => self.open_boon_draft(Some("moon")),
-                    DoorReward::IncenseCoin => self.coins += 50,
-                    DoorReward::HealTea => {
-                        self.player.hp = (self.player.hp + 40.0).min(self.player.max_hp);
+                if reward == DoorReward::NoReward {
+                    // 生态区首房无隐藏奖励，直接解锁出口房门
+                    self.doors_unlocked = true;
+                    self.doors = self.director.generate_doors(&mut self.rng);
+                } else {
+                    // 哈迪斯经典节奏：清房后在场地中央掉落实体奖励，拾取后才开启出口门
+                    let mut drop_pos = Vec2::ZERO;
+                    for obs in &self.current_room.obstacles {
+                        push_circle_out_of_aabb(&mut drop_pos, 32.0, obs);
                     }
-                    _ => {}
+                    self.pending_pickup = Some(RoomPickup {
+                        pos: drop_pos,
+                        reward,
+                    });
+                    events.push(CombatEvent::PickupSpawned {
+                        pos: drop_pos,
+                        reward,
+                    });
                 }
-                self.doors_unlocked = true;
-                self.doors = self.director.generate_doors(&mut self.rng);
-                self.save_dirty_run = true;
-            }
-        }
-
-        // 走近已解锁房门自动进入下一房
-        if self.doors_unlocked && !self.state_stack.is_combat_paused() {
-            if let Some(idx) = self
-                .doors
-                .iter()
-                .position(|d| self.player.pos.distance(d.pos) <= 44.0)
-            {
-                events.extend(self.enter_door(idx));
                 self.save_dirty_run = true;
             }
         }
 
         events
+    }
+
+    fn trigger_death_defiance(&mut self, events: &mut Vec<CombatEvent>) {
+        self.player.death_defiances = self.player.death_defiances.saturating_sub(1);
+        self.player.hp = (self.player.max_hp * 0.5).max(1.0);
+        self.player.invuln_timer = 1.8;
+        self.player.flash_timer = 0.28;
+        self.hitstop_frames = self.hitstop_frames.max(10);
+        let center = self.player.pos;
+        // 震退周围敌人并清除近身弹幕
+        for e in &mut self.enemies {
+            let delta = e.pos - center;
+            let dist = delta.length();
+            if dist <= 260.0 {
+                let dir = if dist > 0.001 { delta / dist } else { Vec2::Y };
+                e.vel += dir * 540.0;
+                if !e.kind.is_boss() {
+                    e.ai_state = EnemyAiState::Stagger;
+                    e.state_timer = e.state_timer.max(0.8);
+                }
+            }
+        }
+        self.projectiles
+            .retain(|p| p.pos.distance(center) > 260.0);
+        events.push(CombatEvent::DeathDefiance {
+            pos: center,
+            remaining: self.player.death_defiances,
+        });
+    }
+
+    fn tick_pending_spawns(&mut self, dt: f32, _events: &mut Vec<CombatEvent>) {
+        let mut ready = Vec::new();
+        let mut i = 0;
+        while i < self.pending_spawns.len() {
+            self.pending_spawns[i].timer -= dt;
+            if self.pending_spawns[i].timer <= 0.0 {
+                ready.push(self.pending_spawns.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        for sp in ready {
+            self.spawn_enemy(sp.kind, sp.pos, sp.scale);
+        }
+    }
+
+    fn tick_player_projectiles(&mut self, dt: f32, events: &mut Vec<CombatEvent>) {
+        let mut hits: Vec<(u32, Vec2, f32)> = Vec::new();
+        let mut i = 0;
+        while i < self.player_projectiles.len() {
+            let p = &mut self.player_projectiles[i];
+            p.pos += p.vel * dt;
+            p.life -= dt;
+            let out = p.pos.x.abs() > ARENA_HALF_W || p.pos.y.abs() > ARENA_HALF_H;
+            let hit_obs = self.current_room.obstacles.iter().any(|o| {
+                (p.pos.x - o.center.x).abs() <= o.half_size.x + p.radius * 0.5
+                    && (p.pos.y - o.center.y).abs() <= o.half_size.y + p.radius * 0.5
+            });
+            let dir = p.vel.normalize_or_zero();
+            let damage = p.damage;
+            for e in &self.enemies {
+                if !p.hit_ids.contains(&e.id) && e.pos.distance(p.pos) <= p.radius + e.radius {
+                    p.hit_ids.insert(e.id);
+                    hits.push((e.id, dir, damage));
+                }
+            }
+            if p.life <= 0.0 || out || hit_obs {
+                self.player_projectiles.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        for (eid, dir, base) in hits {
+            let (dmg, crit) = self.compute_damage_for_enemy_ext(
+                eid,
+                SourceKind::Proc,
+                base,
+                1,
+                None,
+                false,
+                false,
+            );
+            self.deal_damage_to_enemy_ext(
+                eid,
+                dmg,
+                dir * 160.0,
+                false,
+                false,
+                crit,
+                HitElement::Ink,
+                1,
+                events,
+            );
+        }
+    }
+
+    fn tick_hazard_zones(&mut self, dt: f32, events: &mut Vec<CombatEvent>) {
+        let mut detonated = Vec::new();
+        let mut i = 0;
+        while i < self.hazard_zones.len() {
+            self.hazard_zones[i].timer -= dt;
+            if self.hazard_zones[i].timer <= 0.0 {
+                detonated.push(self.hazard_zones.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        let dr = self.effective_damage_reduction();
+        for hz in detonated {
+            events.push(CombatEvent::HazardDetonate {
+                pos: hz.pos,
+                radius: hz.radius,
+            });
+            if self.player.pos.distance(hz.pos) <= hz.radius + self.player.radius
+                && !self.player.is_invulnerable()
+                && !self.god_mode
+            {
+                let dmg = hz.damage * (1.0 - dr);
+                self.player.hp = (self.player.hp - dmg).max(0.0);
+                self.player.flash_timer = 0.16;
+                self.player.invuln_timer = 0.45;
+                self.hitstop_frames = self.hitstop_frames.max(4);
+                events.push(CombatEvent::PlayerHit {
+                    pos: self.player.pos,
+                    damage: dmg,
+                });
+            }
+        }
     }
 
     fn finish_run(&mut self, victory: bool) {
@@ -1584,18 +2511,36 @@ impl CombatSandbox {
         self.player.dash_cooldown = (self.player.dash_cooldown - FIXED_DT).max(0.0);
         self.player.invuln_timer = (self.player.invuln_timer - FIXED_DT).max(0.0);
         self.player.fire_trail_timer = (self.player.fire_trail_timer - FIXED_DT).max(0.0);
+        self.player.dash_strike_window = (self.player.dash_strike_window - FIXED_DT).max(0.0);
+
+        // 多段冲刺逐段回充（默认 2 段，行云流水神锤 3 段）
+        if self.player.dash_charges < self.player.max_dash_charges {
+            self.player.dash_recharge_timer -= FIXED_DT;
+            if self.player.dash_recharge_timer <= 0.0 {
+                self.player.dash_charges =
+                    (self.player.dash_charges + 1).min(self.player.max_dash_charges);
+                self.player.dash_recharge_timer =
+                    if self.player.dash_charges < self.player.max_dash_charges {
+                        0.65
+                    } else {
+                        0.0
+                    };
+            }
+        } else {
+            self.player.dash_recharge_timer = 0.0;
+        }
 
         let mut regen = 10.0;
         if self.arcana_board.is_equipped("arcana_qi") {
             regen += 6.0;
         }
-        if let Some(r) = self.boons.rarity_of("moon_swift_omega") {
-            regen += 7.0 * r.multiplier();
+        if let Some(p) = self.boons.power_of("moon_swift_omega") {
+            regen += 7.0 * p;
         }
         let any_burning = self.enemies.iter().any(|e| e.karma_fire_stacks > 0);
         if any_burning {
-            if let Some(r) = self.boons.rarity_of("stove_regen") {
-                regen += 16.0 * r.multiplier();
+            if let Some(p) = self.boons.power_of("stove_regen") {
+                regen += 16.0 * p;
             }
         }
         if self.infinite_magick {
@@ -1611,57 +2556,88 @@ impl CombatSandbox {
             }
         }
 
-        let charge_rate = if self.boons.has_boon("moon_swift_omega") { 1.35 } else { 1.0 };
+        let mut charge_rate = if self.boons.has_boon("moon_swift_omega") {
+            1.35
+        } else {
+            1.0
+        };
+        if self.has_hammer(WeaponHammerId::RapidOmega) {
+            charge_rate *= 1.40;
+        }
         let charging_allowed = self.player.action.is_none();
-        if charging_allowed
-            && (input.attack_held || input.special_held)
-            && self.player.magick >= Self::OMEGA_MAGICK_COST
-        {
+        let can_charge_weapon =
+            (input.attack_held || input.special_held) && self.player.magick >= Self::OMEGA_MAGICK_COST;
+        let can_charge_cast = input.cast_held
+            && !input.attack_held
+            && !input.special_held
+            && self.player.cast_cooldown <= 0.0
+            && self.player.magick >= Self::OMEGA_CAST_MAGICK_COST;
+
+        if charging_allowed && (can_charge_weapon || can_charge_cast) {
             if self.player.charge_time == 0.0 {
-                self.player.charging_special = input.special_held && !input.attack_held;
+                self.player.charging_cast = can_charge_cast && !can_charge_weapon;
+                self.player.charging_special =
+                    !self.player.charging_cast && input.special_held && !input.attack_held;
             }
             self.player.charge_time += FIXED_DT * charge_rate;
         } else if self.player.charge_time >= Self::CHARGE_THRESHOLD
             && !input.attack_held
             && !input.special_held
+            && !input.cast_held
         {
-            let omega = if self.player.charging_special {
+            let omega = if self.player.charging_cast {
+                ActionInput::OmegaCast
+            } else if self.player.charging_special {
                 ActionInput::OmegaSpecial
             } else {
                 ActionInput::OmegaAttack
             };
             self.player.charge_time = 0.0;
+            self.player.charging_cast = false;
+            self.player.charging_special = false;
             self.player
                 .input_buffer
                 .push(omega, InputBuffer::DEFAULT_FRAMES);
-        } else if self.player.charge_time > 0.0 && !input.attack_held && !input.special_held {
-            // 未达蓄力阈值即松手：视为点按，补发普通普攻/特技
-            let tap = if self.player.charging_special {
+        } else if self.player.charge_time > 0.0
+            && !input.attack_held
+            && !input.special_held
+            && !input.cast_held
+        {
+            // 未达蓄力阈值即松手：视为点按，补发普通普攻/特技/阵法
+            let tap = if self.player.charging_cast {
+                ActionInput::Cast
+            } else if self.player.charging_special {
                 ActionInput::Special
             } else {
                 ActionInput::Attack
             };
             self.player.charge_time = 0.0;
+            self.player.charging_cast = false;
+            self.player.charging_special = false;
             self.player
                 .input_buffer
                 .push(tap, InputBuffer::DEFAULT_FRAMES);
-        } else if !input.attack_held && !input.special_held {
+        } else if !input.attack_held && !input.special_held && !input.cast_held {
             self.player.charge_time = 0.0;
+            self.player.charging_cast = false;
+            self.player.charging_special = false;
         }
 
         let current_action = self.player.action.as_ref().map(|a| (a.kind, a.frame));
         let magick = self.player.magick;
         let cast_cd = self.player.cast_cooldown;
         let dash_cd = self.player.dash_cooldown;
+        let dash_charges = self.player.dash_charges;
         let hex_ready = self.player.hex_charge >= self.player.hex_max_charge;
 
         let consumed = self.player.input_buffer.consume_if_allowed(|next| {
             let resource_ok = match next {
                 ActionInput::Cast => magick >= Self::CAST_MAGICK_COST && cast_cd <= 0.0,
+                ActionInput::OmegaCast => magick >= Self::OMEGA_CAST_MAGICK_COST && cast_cd <= 0.0,
                 ActionInput::OmegaAttack | ActionInput::OmegaSpecial => {
                     magick >= Self::OMEGA_MAGICK_COST
                 }
-                ActionInput::Dash => dash_cd <= 0.0,
+                ActionInput::Dash => dash_charges > 0 && dash_cd <= 0.0,
                 ActionInput::Hex => hex_ready,
                 _ => true,
             };
@@ -1687,8 +2663,12 @@ impl CombatSandbox {
 
             match act.kind {
                 ActionKind::Dash => {
-                    let speed = if phase == ActionPhase::Active { 690.0 } else { 220.0 };
+                    let speed = if phase == ActionPhase::Active { 710.0 } else { 220.0 };
                     self.player.vel = act.dir * speed;
+                }
+                ActionKind::DashStrike => {
+                    let lunge = if act.frame < 5 { 360.0 } else { 40.0 };
+                    self.player.vel = act.dir * lunge;
                 }
                 ActionKind::Attack1 | ActionKind::Attack2 | ActionKind::Attack3 => {
                     let lunge = if act.frame < 5 { 170.0 } else { 0.0 };
@@ -1702,7 +2682,10 @@ impl CombatSandbox {
                     let lunge = if act.frame < 6 { 300.0 } else { 0.0 };
                     self.player.vel = act.dir * lunge;
                 }
-                ActionKind::OmegaSpecial | ActionKind::Cast | ActionKind::Hex => {
+                ActionKind::OmegaSpecial
+                | ActionKind::Cast
+                | ActionKind::OmegaCast
+                | ActionKind::Hex => {
                     self.player.vel = Vec2::ZERO;
                 }
             }
@@ -1718,6 +2701,20 @@ impl CombatSandbox {
                         remaining: w.ink_puddle_duration(),
                     });
                 }
+                if matches!(act.kind, ActionKind::Attack3 | ActionKind::DashStrike)
+                    && self.has_hammer(WeaponHammerId::InkWaveFinisher)
+                    && !act.wave_spawned
+                {
+                    act.wave_spawned = true;
+                    self.player_projectiles.push(PlayerProjectile {
+                        pos: self.player.pos + act.dir * 32.0,
+                        vel: act.dir * 520.0,
+                        radius: 26.0,
+                        damage: 34.0,
+                        life: 0.72,
+                        hit_ids: HashSet::new(),
+                    });
+                }
                 if act.kind == ActionKind::Hex && !act.hex_triggered {
                     act.hex_triggered = true;
                     self.trigger_hex_mountain_seal(events);
@@ -1728,11 +2725,12 @@ impl CombatSandbox {
             act.frame += 1;
             if act.frame < data.total() {
                 self.player.action = Some(act);
-            } else if act.kind == ActionKind::Dash
-                && input.dash_held
-                && move_dir.length_squared() > 0.001
-            {
-                self.player.sprinting = true;
+            } else if act.kind == ActionKind::Dash {
+                // 哈迪斯手感：冲刺结束后的 0.14s 宽容窗口内按普攻仍衔接「冲刺攻击」
+                self.player.dash_strike_window = 0.14;
+                if input.dash_held && move_dir.length_squared() > 0.001 {
+                    self.player.sprinting = true;
+                }
             }
         } else {
             if !input.dash_held || move_dir.length_squared() < 0.001 {
@@ -1740,11 +2738,11 @@ impl CombatSandbox {
             }
             let speed_mul = if self.arcana_board.is_equipped("arcana_swift") { 1.18 } else { 1.0 };
             let base_speed = if self.player.sprinting {
-                410.0 * speed_mul
+                415.0 * speed_mul
             } else if self.player.charge_time > 0.08 {
                 125.0
             } else {
-                265.0 * speed_mul
+                272.0 * speed_mul
             };
             self.player.vel = move_dir * base_speed;
             self.player.pos += self.player.vel * FIXED_DT;
@@ -1759,21 +2757,21 @@ impl CombatSandbox {
     }
 
     fn tick_sprint_procs(&mut self, events: &mut Vec<CombatEvent>) {
-        if let Some(r) = self.boons.rarity_of("stove_sprint") {
+        if let Some(p) = self.boons.power_of("stove_sprint") {
             if self.player.fire_trail_timer <= 0.0 {
                 self.player.fire_trail_timer = 0.14;
                 self.fire_patches.push(FirePatch {
                     pos: self.player.pos,
                     radius: 36.0,
-                    remaining: 2.2 * r.multiplier().min(1.6),
+                    remaining: 2.2 * p.min(1.8),
                     tick_timer: 0.12,
                 });
             }
         }
 
-        let thunder_sprint_rarity = self.boons.rarity_of("thunder_sprint");
+        let thunder_sprint_power = self.boons.power_of("thunder_sprint");
         let has_duo_scorched = self.boons.has_boon("duo_scorched_thunder");
-        if thunder_sprint_rarity.is_none() && !has_duo_scorched {
+        if thunder_sprint_power.is_none() && !has_duo_scorched {
             return;
         }
 
@@ -1788,13 +2786,15 @@ impl CombatSandbox {
             if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
                 e.sprint_proc_cd = 0.55;
             }
-            if let Some(r) = thunder_sprint_rarity {
-                let dmg = self.compute_damage_for_enemy(
+            if let Some(p) = thunder_sprint_power {
+                let (dmg, crit) = self.compute_damage_for_enemy_ext(
                     id,
                     SourceKind::Sprint,
-                    18.0 * r.multiplier(),
+                    18.0 * p,
                     1,
                     None,
+                    false,
+                    false,
                 );
                 events.push(CombatEvent::LightningArc {
                     from: pos + Vec2::new(0.0, 80.0),
@@ -1803,7 +2803,17 @@ impl CombatSandbox {
                 if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
                     e.shock_timer = 4.0;
                 }
-                self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, HitElement::Thunder, 1, events);
+                self.deal_damage_to_enemy_ext(
+                    id,
+                    dmg,
+                    Vec2::ZERO,
+                    false,
+                    false,
+                    crit,
+                    HitElement::Thunder,
+                    1,
+                    events,
+                );
             }
             if has_duo_scorched && fire_stacks > 0 {
                 self.detonate_karma_fire(id, pos, true, 1, events);
@@ -1818,14 +2828,29 @@ impl CombatSandbox {
         aim_dir: Vec2,
         events: &mut Vec<CombatEvent>,
     ) {
+        let dashing_now = self
+            .player
+            .action
+            .as_ref()
+            .is_some_and(|a| a.kind == ActionKind::Dash);
+
         let (kind, dir) = match input {
             ActionInput::Attack => {
-                let (k, next_step) = next_combo_attack(self.player.combo_step);
-                self.player.combo_step = next_step;
-                self.player.combo_reset_timer = 0.75;
-                (k, aim_dir)
+                if dashing_now || self.player.dash_strike_window > 0.0 {
+                    // 哈迪斯核心节奏：冲刺中或冲刺刚结束立刻按普攻 -> 冲刺攻击 (Dash-Strike)
+                    self.player.dash_strike_window = 0.0;
+                    self.player.combo_step = 1;
+                    self.player.combo_reset_timer = 0.75;
+                    (ActionKind::DashStrike, aim_dir)
+                } else {
+                    let (k, next_step) = next_combo_attack(self.player.combo_step);
+                    self.player.combo_step = next_step;
+                    self.player.combo_reset_timer = 0.75;
+                    (k, aim_dir)
+                }
             }
             ActionInput::Special => {
+                self.player.dash_strike_window = 0.0;
                 self.player.combo_step = 0;
                 (ActionKind::Special, aim_dir)
             }
@@ -1836,16 +2861,19 @@ impl CombatSandbox {
                 let is_fire = self.boons.has_boon("stove_cast");
                 let is_thunder = self.boons.has_boon("thunder_cast");
                 let is_wood = self.boons.has_boon("wood_cast");
-                let radius = 98.0;
+                let radius = 104.0;
                 self.cast_zones.push(CastZone {
                     pos,
                     radius,
                     remaining: 3.4,
+                    max_duration: 3.4,
                     tick_timer: 0.12,
                     duo_bolt_timer: 0.5,
                     is_fire,
                     is_thunder,
                     is_wood,
+                    is_omega: false,
+                    omega_detonated: false,
                 });
                 events.push(CombatEvent::CastPlaced {
                     pos,
@@ -1853,12 +2881,50 @@ impl CombatSandbox {
                     is_fire,
                     is_thunder,
                     is_wood,
+                    is_omega: false,
                 });
                 (ActionKind::Cast, aim_dir)
             }
+            ActionInput::OmegaCast => {
+                self.spend_magick(Self::OMEGA_CAST_MAGICK_COST);
+                self.player.cast_cooldown = 0.45;
+                let pos = self.player.pos + aim_dir * 46.0;
+                let is_fire = self.boons.has_boon("stove_cast");
+                let is_thunder = self.boons.has_boon("thunder_cast");
+                let is_wood = self.boons.has_boon("wood_cast");
+                let radius = 144.0;
+                self.cast_zones.push(CastZone {
+                    pos,
+                    radius,
+                    remaining: 2.2,
+                    max_duration: 2.2,
+                    tick_timer: 0.12,
+                    duo_bolt_timer: 0.42,
+                    is_fire,
+                    is_thunder,
+                    is_wood,
+                    is_omega: true,
+                    omega_detonated: false,
+                });
+                events.push(CombatEvent::CastPlaced {
+                    pos,
+                    radius,
+                    is_fire,
+                    is_thunder,
+                    is_wood,
+                    is_omega: true,
+                });
+                (ActionKind::OmegaCast, aim_dir)
+            }
             ActionInput::Dash => {
-                self.player.dash_cooldown = 0.24;
+                self.player.dash_charges = self.player.dash_charges.saturating_sub(1);
+                if self.player.dash_recharge_timer <= 0.0 {
+                    self.player.dash_recharge_timer = 0.65;
+                }
+                self.player.dash_cooldown = 0.12;
                 self.player.charge_time = 0.0;
+                self.player.charging_cast = false;
+                self.player.charging_special = false;
                 let d = if move_dir.length_squared() > 0.001 {
                     move_dir
                 } else {
@@ -1893,6 +2959,7 @@ impl CombatSandbox {
             hit_ids: HashSet::new(),
             ink_puddle_spawned: false,
             hex_triggered: false,
+            wave_spawned: false,
         });
         events.push(CombatEvent::ActionStarted {
             kind,
@@ -1903,14 +2970,16 @@ impl CombatSandbox {
 
     fn check_player_hitbox(&mut self, act: &mut ActiveAction, events: &mut Vec<CombatEvent>) {
         let w = behavior_for(self.weapon_aspect);
+        let is_dash_strike = act.kind == ActionKind::DashStrike;
         let (spec, source_kind) = match act.kind {
             ActionKind::Attack1 => (w.attack1(), SourceKind::Primary),
             ActionKind::Attack2 => (w.attack2(), SourceKind::Primary),
             ActionKind::Attack3 => (w.attack3(), SourceKind::Primary),
+            ActionKind::DashStrike => (w.dash_strike(), SourceKind::Primary),
             ActionKind::Special => (w.special(), SourceKind::Special),
             ActionKind::OmegaAttack => (
                 crate::combat::weapon::StrikeSpec {
-                    range: 165.0,
+                    range: 170.0,
                     min_dot: -1.0,
                     base_damage: 68.0,
                     knockback: 440.0,
@@ -1920,7 +2989,7 @@ impl CombatSandbox {
             ),
             ActionKind::OmegaSpecial => (
                 crate::combat::weapon::StrikeSpec {
-                    range: 195.0,
+                    range: 200.0,
                     min_dot: -1.0,
                     base_damage: 76.0,
                     knockback: 480.0,
@@ -1928,19 +2997,25 @@ impl CombatSandbox {
                 },
                 SourceKind::Omega,
             ),
-            ActionKind::Dash | ActionKind::Cast | ActionKind::Hex => return,
+            ActionKind::Dash | ActionKind::Cast | ActionKind::OmegaCast | ActionKind::Hex => return,
         };
-        let range = spec.range;
+        let mut range = spec.range;
+        if is_dash_strike && self.has_hammer(WeaponHammerId::SwiftDashStrike) {
+            range += 34.0;
+        }
+        if act.kind == ActionKind::Special && self.has_hammer(WeaponHammerId::TwinSpecial) {
+            range *= 1.35;
+        }
         let min_dot = spec.min_dot;
         let base_dmg = spec.base_damage;
         let kb_mul = self
             .boons
-            .rarity_of("dragon_wall_slam")
-            .map_or(1.0, |r| 1.0 + 0.45 * r.multiplier());
+            .power_of("dragon_wall_slam")
+            .map_or(1.0, |p| 1.0 + 0.45 * p);
         let knockback = spec.knockback * kb_mul;
         let heavy = spec.heavy;
 
-        let hits: Vec<(u32, Vec2, Vec2, bool, u32)> = self
+        let hits: Vec<(u32, Vec2, Vec2, bool, u32, bool)> = self
             .enemies
             .iter()
             .filter_map(|e| {
@@ -1958,25 +3033,75 @@ impl CombatSandbox {
                 }
                 let has_ink = e.ink_mark_timer > 0.0
                     || self.ink_puddles.iter().any(|p| e.pos.distance(p.pos) <= p.radius + e.radius);
-                Some((e.id, e.pos, dir, has_ink, e.karma_fire_stacks))
+                let enemy_facing = e.facing.normalize_or_zero();
+                let backstab =
+                    enemy_facing.length_squared() > 0.01 && dir.dot(enemy_facing) > 0.35;
+                Some((e.id, e.pos, dir, has_ink, e.karma_fire_stacks, backstab))
             })
             .collect();
 
         let mut hit_any = false;
         let mut broke_any = false;
+        let twin_special =
+            act.kind == ActionKind::Special && self.has_hammer(WeaponHammerId::TwinSpecial);
 
-        for (id, pos, dir, has_ink, fire_stacks) in hits {
+        for (id, pos, dir, has_ink, fire_stacks, backstab) in hits {
             act.hit_ids.insert(id);
             hit_any = true;
 
-            let dmg = self.compute_damage_for_enemy(id, source_kind, base_dmg, 0, None);
+            let (dmg, crit) = self.compute_damage_for_enemy_ext(
+                id,
+                source_kind,
+                base_dmg,
+                0,
+                None,
+                backstab,
+                is_dash_strike,
+            );
             let element = match act.kind {
                 ActionKind::OmegaAttack | ActionKind::OmegaSpecial => HitElement::CinnabarSeal,
                 _ => HitElement::Ink,
             };
-            let broke = self.deal_damage_to_enemy(id, dmg, dir * knockback, heavy, element, 0, events);
+            let broke = self.deal_damage_to_enemy_ext(
+                id,
+                dmg,
+                dir * knockback,
+                heavy,
+                backstab,
+                crit,
+                element,
+                0,
+                events,
+            );
             if broke {
                 broke_any = true;
+            }
+
+            // 欧冶神锤「双影特技」：特技命中的目标立刻吃一次 55% 威力的回响打击
+            if twin_special {
+                let (echo_dmg, echo_crit) = self.compute_damage_for_enemy_ext(
+                    id,
+                    SourceKind::Special,
+                    base_dmg * 0.55,
+                    1,
+                    None,
+                    backstab,
+                    false,
+                );
+                let broke2 = self.deal_damage_to_enemy_ext(
+                    id,
+                    echo_dmg,
+                    dir * (knockback * 0.45),
+                    false,
+                    backstab,
+                    echo_crit,
+                    HitElement::CinnabarSeal,
+                    1,
+                    events,
+                );
+                if broke2 {
+                    broke_any = true;
+                }
             }
 
             if act.kind == ActionKind::Attack3 {
@@ -1995,10 +3120,27 @@ impl CombatSandbox {
                             .map(|e| (e.id, e.pos))
                             .collect();
                         for (sid, spos) in splash_ids {
-                            let splash_dmg =
-                                self.compute_damage_for_enemy(sid, SourceKind::Proc, splash_base, 1, None);
+                            let (splash_dmg, scrit) = self.compute_damage_for_enemy_ext(
+                                sid,
+                                SourceKind::Proc,
+                                splash_base,
+                                1,
+                                None,
+                                false,
+                                false,
+                            );
                             let sdir = (spos - pos).normalize_or_zero();
-                            self.deal_damage_to_enemy(sid, splash_dmg, sdir * 60.0, false, HitElement::Ink, 1, events);
+                            self.deal_damage_to_enemy_ext(
+                                sid,
+                                splash_dmg,
+                                sdir * 60.0,
+                                false,
+                                false,
+                                scrit,
+                                HitElement::Ink,
+                                1,
+                                events,
+                            );
                         }
                     }
                     SpecialTraitEffect::PullChainAndVulnerable { vuln_secs } => {
@@ -2159,14 +3301,46 @@ impl CombatSandbox {
         trigger_depth: u8,
         events: &mut Vec<CombatEvent>,
     ) -> bool {
+        self.deal_damage_to_enemy_ext(
+            id,
+            damage,
+            knockback,
+            heavy,
+            false,
+            false,
+            element,
+            trigger_depth,
+            events,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deal_damage_to_enemy_ext(
+        &mut self,
+        id: u32,
+        damage: f32,
+        knockback: Vec2,
+        heavy: bool,
+        backstab: bool,
+        crit: bool,
+        element: HitElement,
+        trigger_depth: u8,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
         let mut broke = false;
         let mut shock_restore = false;
         let mut break_pos = Vec2::ZERO;
         let mut boss_broke_kind: Option<EnemyKind> = None;
+        let mut dummy_hit_dmg: Option<f32> = None;
 
         if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == id) {
             enemy.flash_timer = 0.10;
             let (hp_dmg, was_armored, just_broke) = apply_damage(enemy, damage, knockback, heavy);
+            if enemy.kind.is_dummy() {
+                enemy.hp = enemy.max_hp;
+                enemy.vel *= 0.35;
+                dummy_hit_dmg = Some(damage);
+            }
             broke = just_broke;
             break_pos = enemy.pos;
             if broke && enemy.kind.is_boss() {
@@ -2185,15 +3359,21 @@ impl CombatSandbox {
                 damage,
                 armored: was_armored,
                 heavy: heavy || broke || hp_dmg > 45.0,
+                backstab,
+                crit,
                 element_tag: element,
             });
+        }
+
+        if let Some(dd) = dummy_hit_dmg {
+            self.dummy_damage_history.push_back((self.hub_clock, dd));
         }
 
         if shock_restore {
             let mul = self
                 .boons
-                .rarity_of("thunder_regen")
-                .map_or(1.0, |r| r.multiplier());
+                .power_of("thunder_regen")
+                .unwrap_or(1.0);
             self.restore_magick(22.0 * mul);
         }
 
@@ -2207,6 +3387,7 @@ impl CombatSandbox {
                 .map(|p| {
                     p.ai_state = EnemyAiState::Windup;
                     p.state_timer = 0.25;
+                    p.max_windup = 0.25;
                     p.facing = (player_pos - p.pos).normalize_or_zero();
                     (p.pos, p.kind, p.facing)
                 });
@@ -2270,11 +3451,7 @@ impl CombatSandbox {
                 }
             }
         }
-        let trail_base = 10.0
-            * self
-                .boons
-                .rarity_of("stove_sprint")
-                .map_or(1.0, |r| r.multiplier());
+        let trail_base = 10.0 * self.boons.power_of("stove_sprint").unwrap_or(1.0);
         for id in ticks {
             let dmg = self.compute_damage_for_enemy(id, SourceKind::Sprint, trail_base, 1, None);
             if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
@@ -2292,6 +3469,7 @@ impl CombatSandbox {
         let has_duo_hall = self.boons.has_boon("duo_thunder_fire_hall");
         let mut zone_ticks = Vec::new();
         let mut duo_bolts = Vec::new();
+        let mut omega_blasts: Vec<(Vec2, f32)> = Vec::new();
 
         for zone in &mut self.cast_zones {
             zone.remaining -= FIXED_DT;
@@ -2305,11 +3483,16 @@ impl CombatSandbox {
             if do_bolt {
                 zone.duo_bolt_timer = 0.50;
             }
+            if zone.is_omega && !zone.omega_detonated && zone.remaining <= 0.12 {
+                zone.omega_detonated = true;
+                omega_blasts.push((zone.pos, zone.radius));
+            }
 
             for e in &mut self.enemies {
                 if e.pos.distance(zone.pos) <= zone.radius + e.radius {
-                    // 木阵「荆棘缠魂」：束缚更久（0.55s vs 普通 0.25s）
-                    e.slow_timer = if zone.is_wood { 0.55 } else { 0.25 };
+                    // 哈迪斯 2 束缚法阵：阵内普通怪几乎定身（snare_timer），木阵「荆棘缠魂」束缚更持久
+                    e.slow_timer = e.slow_timer.max(if zone.is_wood { 0.55 } else { 0.25 });
+                    e.snare_timer = e.snare_timer.max(if zone.is_wood { 0.45 } else { 0.25 });
                     if do_tick {
                         zone_ticks.push((e.id, zone.is_fire, zone.is_thunder));
                     }
@@ -2320,7 +3503,7 @@ impl CombatSandbox {
             }
         }
 
-        // 「荆棘缠魂」寄生吸炁：木阵内每有 1 名敌人，按稀有度持续回复真炁（封顶避免多阵叠加）
+        // 「荆棘缠魂」寄生吸炁：木阵内每有 1 名敌人，按稀有度与等级持续回复真炁
         if self.boons.has_boon("wood_cast") {
             let wood_zone_count = self
                 .cast_zones
@@ -2339,21 +3522,15 @@ impl CombatSandbox {
                     .count()
                     .min(8) as f32;
                 if trapped > 0.0 {
-                    let rarity = self.boons.rarity_of("wood_cast").unwrap_or(BoonRarity::Common);
-                    let per_enemy = 2.4 * rarity.multiplier();
+                    let power = self.boons.power_of("wood_cast").unwrap_or(1.0);
+                    let per_enemy = 2.4 * power;
                     self.restore_magick(per_enemy * trapped * FIXED_DT);
                 }
             }
         }
 
-        let thunder_cast_mul = self
-            .boons
-            .rarity_of("thunder_cast")
-            .map_or(1.0, |r| r.multiplier());
-        let stove_cast_mul = self
-            .boons
-            .rarity_of("stove_cast")
-            .map_or(1.0, |r| r.multiplier());
+        let thunder_cast_mul = self.boons.power_of("thunder_cast").unwrap_or(1.0);
+        let stove_cast_mul = self.boons.power_of("stove_cast").unwrap_or(1.0);
 
         for (id, is_fire, is_thunder) in zone_ticks {
             let base = if is_thunder {
@@ -2363,7 +3540,15 @@ impl CombatSandbox {
             } else {
                 8.0
             };
-            let dmg = self.compute_damage_for_enemy(id, SourceKind::Cast, base, 0, Some(is_fire));
+            let (dmg, crit) = self.compute_damage_for_enemy_ext(
+                id,
+                SourceKind::Cast,
+                base,
+                0,
+                Some(is_fire),
+                false,
+                false,
+            );
             let el = if is_thunder {
                 HitElement::Thunder
             } else if is_fire {
@@ -2382,16 +3567,69 @@ impl CombatSandbox {
                     }
                 }
             }
-            self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, el, 0, events);
+            self.deal_damage_to_enemy_ext(id, dmg, Vec2::ZERO, false, false, crit, el, 0, events);
         }
 
         for (id, pos) in duo_bolts {
             events.push(CombatEvent::LightningArc { from: pos + Vec2::new(0.0, 95.0), to: pos });
-            let dmg = self.compute_damage_for_enemy(id, SourceKind::Proc, 22.0, 1, Some(true));
+            let (dmg, crit) = self.compute_damage_for_enemy_ext(
+                id,
+                SourceKind::Proc,
+                22.0,
+                1,
+                Some(true),
+                false,
+                false,
+            );
             if let Some(e) = self.enemies.iter_mut().find(|e| e.id == id) {
                 e.shock_timer = 4.0;
             }
-            self.deal_damage_to_enemy(id, dmg, Vec2::ZERO, false, HitElement::Thunder, 1, events);
+            self.deal_damage_to_enemy_ext(
+                id,
+                dmg,
+                Vec2::ZERO,
+                false,
+                false,
+                crit,
+                HitElement::Thunder,
+                1,
+                events,
+            );
+        }
+
+        // 哈迪斯 2 Ω 法阵引爆：大范围高额镇压爆发
+        for (center, radius) in omega_blasts {
+            self.hitstop_frames = self.hitstop_frames.max(5);
+            events.push(CombatEvent::OmegaCastDetonate { pos: center, radius });
+            let victims: Vec<(u32, Vec2)> = self
+                .enemies
+                .iter()
+                .filter(|e| e.pos.distance(center) <= radius + e.radius)
+                .map(|e| (e.id, e.pos))
+                .collect();
+            for (vid, vpos) in victims {
+                let (dmg, crit) = self.compute_damage_for_enemy_ext(
+                    vid,
+                    SourceKind::Omega,
+                    68.0,
+                    0,
+                    None,
+                    false,
+                    false,
+                );
+                let dir = (vpos - center).normalize_or_zero();
+                self.deal_damage_to_enemy_ext(
+                    vid,
+                    dmg,
+                    dir * 340.0,
+                    true,
+                    false,
+                    crit,
+                    HitElement::CinnabarSeal,
+                    0,
+                    events,
+                );
+            }
         }
 
         self.cast_zones.retain(|z| z.remaining > 0.0);
@@ -2409,19 +3647,39 @@ impl CombatSandbox {
         let damage_reduction = self.effective_damage_reduction();
         let mut fire_dots = Vec::new();
         let mut new_projectiles = Vec::new();
+        let mut new_hazards = Vec::new();
 
         for enemy in &mut self.enemies {
             enemy.flash_timer = (enemy.flash_timer - dt).max(0.0);
             enemy.slow_timer = (enemy.slow_timer - dt).max(0.0);
+            enemy.snare_timer = (enemy.snare_timer - dt).max(0.0);
             enemy.ink_mark_timer = (enemy.ink_mark_timer - dt).max(0.0);
             enemy.shock_timer = (enemy.shock_timer - dt).max(0.0);
             enemy.sprint_proc_cd = (enemy.sprint_proc_cd - dt).max(0.0);
             enemy.vulnerable_timer = (enemy.vulnerable_timer - dt).max(0.0);
+            enemy.hit_wall_slam_cd = (enemy.hit_wall_slam_cd - dt).max(0.0);
             if enemy.stagger_resist_timer > 0.0 {
                 enemy.stagger_resist_timer = (enemy.stagger_resist_timer - dt).max(0.0);
                 if enemy.stagger_resist_timer <= 0.0 {
                     enemy.recent_staggers = 0;
                 }
+            }
+
+            if enemy.kind.is_dummy() {
+                // 练功木桩：不主动攻击，恒定面朝左侧（-X），方便在演武坪练习正面连招与绕后背刺
+                enemy.facing = -Vec2::X;
+                enemy.vel *= 0.80;
+                enemy.pos += enemy.vel * dt;
+                let anchor = Vec2::new(330.0, 20.0);
+                enemy.pos += (anchor - enemy.pos) * (3.0 * dt).min(1.0);
+                if enemy.karma_fire_stacks > 0 {
+                    enemy.karma_fire_tick -= FIXED_DT;
+                    if enemy.karma_fire_tick <= 0.0 {
+                        enemy.karma_fire_tick = 0.55;
+                        fire_dots.push((enemy.id, enemy.pos, enemy.karma_fire_stacks, false));
+                    }
+                }
+                continue;
             }
 
             if enemy.kind.is_boss() && !enemy.phase2 && enemy.hp > 0.0 && enemy.hp <= enemy.max_hp * 0.5 {
@@ -2462,6 +3720,12 @@ impl CombatSandbox {
             }
 
             let slow_mul = if enemy.slow_timer > 0.0 { 0.48 } else { 1.0 };
+            let snare_mul = if enemy.snare_timer > 0.0 {
+                if enemy.kind.is_boss() { 0.55 } else { 0.10 }
+            } else {
+                1.0
+            };
+            let move_mul = slow_mul * snare_mul;
             let to_player = player_pos - enemy.pos;
             let dist = to_player.length();
             let dir_to_player = if dist > 0.001 { to_player / dist } else { Vec2::X };
@@ -2477,6 +3741,7 @@ impl CombatSandbox {
                 EnemyAiState::Chase => {
                     enemy.facing = dir_to_player;
                     let (speed, trigger_dist, windup) = match enemy.kind {
+                        EnemyKind::TrainingDummy => (0.0, 0.0, 0.5),
                         EnemyKind::PaperGrunt => (135.0, 62.0, 0.42),
                         EnemyKind::BronzeYaksha => (110.0, 210.0, 0.65),
                         // Route B 特色杂兵：纸傀快速贴脸、雾鹤雏远程游走、堕仙兵重甲慢速、天兵均衡强攻
@@ -2510,10 +3775,11 @@ impl CombatSandbox {
                     } else {
                         1.0
                     };
-                    enemy.pos += move_dir * speed * retreat_scale * slow_mul * dt;
+                    enemy.pos += move_dir * speed * retreat_scale * move_mul * dt;
                     if dist <= trigger_dist {
                         enemy.ai_state = EnemyAiState::Windup;
                         enemy.state_timer = windup;
+                        enemy.max_windup = windup;
                         enemy.attack_hit_player = false;
                         enemy.ranged_shot_done = false;
                     }
@@ -2526,6 +3792,7 @@ impl CombatSandbox {
                     if enemy.state_timer <= 0.0 {
                         enemy.ai_state = EnemyAiState::Attack;
                         enemy.state_timer = match enemy.kind {
+                            EnemyKind::TrainingDummy => 0.1,
                             EnemyKind::PaperGrunt => 0.22,
                             EnemyKind::BronzeYaksha => 0.34,
                             EnemyKind::PaperEffigy => 0.20,
@@ -2609,7 +3876,44 @@ impl CombatSandbox {
                                     });
                                 }
                             }
+                            // 哈迪斯 Boss 三段式招式循环：第 3 招叠加延迟地面预警爆区
+                            if enemy.pattern_step == 2 {
+                                let ring_count: usize = if enemy.phase2 { 4 } else { 2 };
+                                new_hazards.push(HazardZone {
+                                    pos: player_pos,
+                                    radius: 56.0,
+                                    timer: 0.95,
+                                    max_timer: 0.95,
+                                    damage: dmg + 4.0,
+                                });
+                                for k in 0..ring_count {
+                                    let a = base_angle
+                                        + (k as f32) * (std::f32::consts::TAU / ring_count as f32);
+                                    let mut p = player_pos + Vec2::from_angle(a) * 125.0;
+                                    clamp_circle(&mut p, 56.0);
+                                    new_hazards.push(HazardZone {
+                                        pos: p,
+                                        radius: 54.0,
+                                        timer: 1.05,
+                                        max_timer: 1.05,
+                                        damage: dmg + 2.0,
+                                    });
+                                }
+                            }
                         }
+                    } else if enemy.kind == EnemyKind::BlackGuard
+                        && enemy.pattern_step == 2
+                        && !enemy.ranged_shot_done
+                    {
+                        // 黑无常第 3 招：铁链震地预警圈
+                        enemy.ranged_shot_done = true;
+                        new_hazards.push(HazardZone {
+                            pos: player_pos,
+                            radius: 60.0,
+                            timer: 0.92,
+                            max_timer: 0.92,
+                            damage: 20.0,
+                        });
                     }
                     if enemy.kind.is_ranged() {
                         if !enemy.ranged_shot_done {
@@ -2626,6 +3930,15 @@ impl CombatSandbox {
                                         life: 2.2,
                                     });
                                 }
+                                if enemy.pattern_step == 2 {
+                                    new_hazards.push(HazardZone {
+                                        pos: player_pos,
+                                        radius: 52.0,
+                                        timer: 0.95,
+                                        max_timer: 0.95,
+                                        damage: 16.0,
+                                    });
+                                }
                             } else {
                                 // 雾鹤雏：单发雾弹，稍慢但射程远
                                 let d = enemy.facing;
@@ -2640,6 +3953,7 @@ impl CombatSandbox {
                         }
                     } else {
                         let attack_speed = match enemy.kind {
+                            EnemyKind::TrainingDummy => 0.0,
                             EnemyKind::PaperGrunt => 210.0,
                             EnemyKind::BronzeYaksha => 440.0,
                             EnemyKind::PaperEffigy => 300.0,
@@ -2656,13 +3970,14 @@ impl CombatSandbox {
                             EnemyKind::FallenImmortalBoss => 540.0,
                             EnemyKind::HeavenMarshalBoss => 420.0,
                         };
-                        enemy.pos += enemy.facing * attack_speed * slow_mul * FIXED_DT;
+                        enemy.pos += enemy.facing * attack_speed * move_mul * FIXED_DT;
 
                         let hit_range = enemy.radius + player_radius + 12.0;
                         if !enemy.attack_hit_player && enemy.pos.distance(player_pos) <= hit_range {
                             enemy.attack_hit_player = true;
                             if !self.player.is_invulnerable() && !self.god_mode {
                                 let base_dmg = match enemy.kind {
+                                    EnemyKind::TrainingDummy => 0.0,
                                     EnemyKind::PaperGrunt => 10.0,
                                     EnemyKind::BronzeYaksha => 18.0,
                                     EnemyKind::PaperEffigy => 11.0,
@@ -2690,8 +4005,12 @@ impl CombatSandbox {
                     }
 
                     if enemy.state_timer <= 0.0 {
+                        if enemy.kind.is_boss() {
+                            enemy.pattern_step = (enemy.pattern_step + 1) % 3;
+                        }
                         enemy.ai_state = EnemyAiState::Recover;
                         enemy.state_timer = match enemy.kind {
+                            EnemyKind::TrainingDummy => 0.2,
                             EnemyKind::PaperGrunt => 0.45,
                             EnemyKind::BronzeYaksha => 0.65,
                             EnemyKind::PaperEffigy => 0.34,
@@ -2725,11 +4044,12 @@ impl CombatSandbox {
         }
 
         self.projectiles.extend(new_projectiles);
+        self.hazard_zones.extend(new_hazards);
 
         let fire_bonus = self
             .boons
-            .rarity_of("stove_ember_cap")
-            .map_or(1.0, |r| 1.0 + 0.35 * r.multiplier());
+            .power_of("stove_ember_cap")
+            .map_or(1.0, |p| 1.0 + 0.35 * p);
         for (id, _pos, stacks, _armored) in fire_dots {
             let dmg = self.compute_damage_for_enemy(
                 id,
@@ -2778,13 +4098,13 @@ impl CombatSandbox {
     fn cleanup_dead_enemies(&mut self, events: &mut Vec<CombatEvent>) {
         let mut i = 0;
         while i < self.enemies.len() {
-            if self.enemies[i].hp <= 0.0 {
+            if self.enemies[i].hp <= 0.0 && !self.enemies[i].kind.is_dummy() {
                 let e = self.enemies.swap_remove(i);
                 self.kills += 1;
                 self.coins += if e.kind.is_boss() { 80 } else { 8 };
                 if e.shock_timer > 0.0 {
-                    if let Some(r) = self.boons.rarity_of("thunder_regen") {
-                        self.restore_magick(18.0 * r.multiplier());
+                    if let Some(p) = self.boons.power_of("thunder_regen") {
+                        self.restore_magick(18.0 * p);
                     }
                 }
                 events.push(CombatEvent::EnemyKilled {
@@ -2815,26 +4135,78 @@ impl CombatSandbox {
         }
     }
 
-    fn clamp_all_entities(&mut self) {
+    fn clamp_all_entities(&mut self, events: &mut Vec<CombatEvent>) {
         clamp_circle(&mut self.player.pos, self.player.radius);
         for obs in &self.current_room.obstacles {
             push_circle_out_of_aabb(&mut self.player.pos, self.player.radius, obs);
         }
+        let mut wall_slams: Vec<(u32, Vec2, f32)> = Vec::new();
         for e in &mut self.enemies {
-            clamp_circle(&mut e.pos, e.radius);
+            let mut hit_boundary = clamp_circle(&mut e.pos, e.radius);
             for obs in &self.current_room.obstacles {
-                push_circle_out_of_aabb(&mut e.pos, e.radius, obs);
+                if push_circle_out_of_aabb(&mut e.pos, e.radius, obs) {
+                    hit_boundary = true;
+                }
+            }
+            if hit_boundary && !e.kind.is_dummy() {
+                // 冲锋怪撞墙自我眩晕（引导玩家用闪避诱敌撞墙/柱）
+                if e.kind.is_charger() && e.ai_state == EnemyAiState::Attack {
+                    e.ai_state = EnemyAiState::Stagger;
+                    e.state_timer = 0.95;
+                    e.vel = Vec2::ZERO;
+                }
+                // 哈迪斯撞墙追伤（Wall Slam）：被击飞高速撞上围墙或石柱触发额外重击与硬直
+                let speed = e.vel.length();
+                if speed > 190.0 && e.hit_wall_slam_cd <= 0.0 {
+                    e.hit_wall_slam_cd = 0.45;
+                    e.vel *= -0.15;
+                    wall_slams.push((e.id, e.pos, speed));
+                }
+            }
+        }
+
+        if !wall_slams.is_empty() {
+            let slam_mul = self
+                .boons
+                .power_of("dragon_wall_slam")
+                .map_or(1.0, |p| 1.0 + 0.85 * p);
+            for (eid, pos, speed) in wall_slams {
+                let base = (22.0 + (speed - 190.0).max(0.0) * 0.04).clamp(22.0, 45.0) * slam_mul;
+                let (dmg, crit) = self.compute_damage_for_enemy_ext(
+                    eid,
+                    SourceKind::Proc,
+                    base,
+                    1,
+                    None,
+                    false,
+                    false,
+                );
+                self.deal_damage_to_enemy_ext(
+                    eid,
+                    dmg,
+                    Vec2::ZERO,
+                    true,
+                    false,
+                    crit,
+                    HitElement::CinnabarSeal,
+                    1,
+                    events,
+                );
+                events.push(CombatEvent::WallSlam { pos, damage: dmg });
+                self.hitstop_frames = self.hitstop_frames.max(4);
             }
         }
     }
 }
 
-fn clamp_circle(pos: &mut Vec2, radius: f32) {
+fn clamp_circle(pos: &mut Vec2, radius: f32) -> bool {
+    let old = *pos;
     pos.x = pos.x.clamp(-(ARENA_HALF_W - radius), ARENA_HALF_W - radius);
     pos.y = pos.y.clamp(-(ARENA_HALF_H - radius), ARENA_HALF_H - radius);
+    (pos.x - old.x).abs() > 0.01 || (pos.y - old.y).abs() > 0.01
 }
 
-fn push_circle_out_of_aabb(pos: &mut Vec2, radius: f32, obs: &ObstacleRect) {
+fn push_circle_out_of_aabb(pos: &mut Vec2, radius: f32, obs: &ObstacleRect) -> bool {
     let min = obs.center - obs.half_size;
     let max = obs.center + obs.half_size;
     let closest = Vec2::new(pos.x.clamp(min.x, max.x), pos.y.clamp(min.y, max.y));
@@ -2847,7 +4219,9 @@ fn push_circle_out_of_aabb(pos: &mut Vec2, radius: f32, obs: &ObstacleRect) {
         } else {
             pos.y = min.y - radius;
         }
+        return true;
     }
+    false
 }
 
 /// 简易障碍切向避障（M-16）：探测前方 1.2 个身位是否撞柱，若受阻则沿左右切向中更顺路的一侧绕行
@@ -3567,5 +4941,246 @@ mod tests {
         }];
         let steered = steer_around_obstacles(Vec2::ZERO, 18.0, Vec2::X, &obs);
         assert!(steered.y.abs() > 0.5, "前方有柱子时应切向偏转绕行: {steered:?}");
+    }
+
+    #[test]
+    fn dash_strike_cancels_dash_and_consumes_multi_dash_charge() {
+        let mut s = CombatSandbox::new(101);
+        s.start_new_run();
+        let initial_charges = s.player.dash_charges;
+        assert_eq!(initial_charges, 2);
+
+        // 发起冲刺
+        let _ = s.tick(FrameInput {
+            dash_pressed: true,
+            move_dir: Vec2::X,
+            aim_dir: Vec2::X,
+            ..Default::default()
+        });
+        assert_eq!(s.player.action.as_ref().map(|a| a.kind), Some(ActionKind::Dash));
+        assert_eq!(s.player.dash_charges, 1);
+
+        // 冲刺第 3 帧后输入普攻，取消冲刺进入 DashStrike
+        for _ in 0..3 {
+            let _ = s.tick(FrameInput {
+                aim_dir: Vec2::X,
+                ..Default::default()
+            });
+        }
+        let _ = s.tick(FrameInput {
+            attack_pressed: true,
+            aim_dir: Vec2::X,
+            ..Default::default()
+        });
+        assert_eq!(
+            s.player.action.as_ref().map(|a| a.kind),
+            Some(ActionKind::DashStrike),
+            "冲刺期间按普攻应触发哈迪斯冲刺斩"
+        );
+    }
+
+    #[test]
+    fn backstab_grants_50_pct_and_115_pct_with_hammer() {
+        let mut s = CombatSandbox::new(102);
+        s.start_new_run();
+        s.enemies.truncate(1);
+        s.enemies[0].armor = None;
+        s.enemies[0].hp = 500.0;
+        s.enemies[0].pos = Vec2::new(40.0, 0.0);
+        // 敌人背对玩家（面向 +X），玩家在其身后（-X 处）向 +X 攻击 -> 背刺
+        s.enemies[0].facing = Vec2::X;
+        s.player.pos = Vec2::new(0.0, 0.0);
+
+        let front = s.compute_damage_for_enemy_ext(
+            s.enemies[0].id,
+            SourceKind::Primary,
+            40.0,
+            0,
+            Some(false),
+            false,
+            false,
+        ).0;
+        let back = s.compute_damage_for_enemy_ext(
+            s.enemies[0].id,
+            SourceKind::Primary,
+            40.0,
+            0,
+            Some(false),
+            true,
+            false,
+        ).0;
+        assert!((back / front - 1.50).abs() < 0.02, "基础背刺应为 1.50×，实际 {}", back / front);
+
+        s.hammers.push(WeaponHammerId::RuthlessBackstab);
+        let hammer_back = s.compute_damage_for_enemy_ext(
+            s.enemies[0].id,
+            SourceKind::Primary,
+            40.0,
+            0,
+            Some(false),
+            true,
+            false,
+        ).0;
+        assert!(
+            (hammer_back / front - 2.15).abs() < 0.02,
+            "持有背刺绝杀神锤应为 2.15×，实际 {}",
+            hammer_back / front
+        );
+    }
+
+    #[test]
+    fn wall_slam_triggers_bonus_damage_and_event() {
+        let mut s = CombatSandbox::new(103);
+        s.start_new_run();
+        s.enemies.truncate(1);
+        s.enemies[0].armor = None;
+        s.enemies[0].hp = 300.0;
+        s.enemies[0].pos = Vec2::new(ARENA_HALF_W - 10.0, 0.0);
+        s.enemies[0].vel = Vec2::new(420.0, 0.0);
+        let hp_before = s.enemies[0].hp;
+
+        let evs = s.tick(FrameInput::default());
+        assert!(
+            evs.iter().any(|e| matches!(e, CombatEvent::WallSlam { .. })),
+            "敌人高速撞墙应触发 WallSlam 事件"
+        );
+        assert!(s.enemies[0].hp < hp_before, "撞墙应造成额外追伤");
+    }
+
+    #[test]
+    fn death_defiance_revives_player_and_clears_nearby_bullets() {
+        let mut s = CombatSandbox::new(104);
+        s.start_new_run();
+        let start_dd = s.player.death_defiances;
+        assert!(start_dd >= 1);
+        s.projectiles.push(Projectile {
+            pos: s.player.pos + Vec2::new(50.0, 0.0),
+            vel: Vec2::ZERO,
+            radius: 10.0,
+            damage: 10.0,
+            life: 2.0,
+        });
+        s.player.hp = 0.0;
+
+        let evs = s.tick(FrameInput::default());
+        assert_ne!(s.state_stack.flow, RunFlow::Settlement);
+        assert_eq!(s.player.death_defiances, start_dd - 1);
+        assert!((s.player.hp - s.player.max_hp * 0.5).abs() < 0.1);
+        assert!(s.projectiles.is_empty(), "逆天改命应震散近身弹幕");
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            CombatEvent::DeathDefiance { remaining, .. } if *remaining == start_dd - 1
+        )));
+    }
+
+    #[test]
+    fn omega_cast_roots_non_boss_and_detonates() {
+        let mut s = CombatSandbox::new(105);
+        s.start_new_run();
+        s.enemies.truncate(1);
+        s.enemies[0].armor = None;
+        s.enemies[0].hp = 400.0;
+        s.enemies[0].pos = s.player.pos + Vec2::new(46.0, 0.0);
+        let hp_before = s.enemies[0].hp;
+
+        // 长按法阵 30 帧蓄满 Ω 法阵并松手释放
+        for i in 0..30 {
+            let _ = s.tick(FrameInput {
+                cast_pressed: i == 0,
+                cast_held: true,
+                aim_dir: Vec2::X,
+                ..Default::default()
+            });
+        }
+        let evs = s.tick(FrameInput {
+            aim_dir: Vec2::X,
+            ..Default::default()
+        });
+        assert!(
+            evs.iter().any(|e| matches!(e, CombatEvent::CastPlaced { is_omega: true, .. })),
+            "长按法阵松手应释放 Ω 法阵"
+        );
+
+        let mut saw_detonate = false;
+        let mut saw_snare = false;
+        for _ in 0..145 {
+            let tick_evs = s.tick(FrameInput::default());
+            if s.enemies.iter().any(|e| e.snare_timer > 0.0) {
+                saw_snare = true;
+            }
+            if tick_evs.iter().any(|e| matches!(e, CombatEvent::OmegaCastDetonate { .. })) {
+                saw_detonate = true;
+                break;
+            }
+        }
+        assert!(saw_snare, "法阵内非 Boss 敌人应被束缚定身");
+        assert!(saw_detonate, "Ω 法阵结束前应引爆");
+        assert!(s.enemies[0].hp < hp_before - 50.0);
+    }
+
+    #[test]
+    fn physical_room_pickup_unlocks_doors_and_applies_hammer_pom_heart() {
+        let mut s = CombatSandbox::new(106);
+        s.start_new_run();
+        s.grant_boon_by_id("thunder_attack", BoonRarity::Common);
+        assert_eq!(s.boons.level_of("thunder_attack"), 1);
+
+        // 模拟房间奖励为灵石淬炼（石榴）
+        s.director.current_reward = DoorReward::PomOfPower;
+        s.pending_waves.clear();
+        s.pending_spawns.clear();
+        s.enemies.clear();
+        let _ = s.tick(FrameInput::default());
+        assert!(s.pending_pickup.is_some(), "清房应掉落实体奖励物");
+        assert!(!s.doors_unlocked, "拾取奖励前出口门应保持锁定");
+
+        // 靠近奖励并交互拾取
+        s.player.pos = s.pending_pickup.as_ref().unwrap().pos;
+        let _ = s.interact(false);
+        assert!(s.doors_unlocked, "拾取奖励后应解锁出口门");
+        assert!(s.pom_pending);
+        assert!(s.pick_pom_upgrade(0));
+        assert_eq!(s.boons.level_of("thunder_attack"), 2);
+
+        // 欧冶神锤与续命桃核
+        let old_max_hp = s.player.max_hp;
+        s.pending_pickup = Some(RoomPickup {
+            pos: s.player.pos,
+            reward: DoorReward::CentaurHeart,
+        });
+        assert!(s.claim_pending_pickup());
+        assert!((s.player.max_hp - (old_max_hp + 25.0)).abs() < 0.01);
+
+        s.open_hammer_draft();
+        assert_eq!(s.hammer_options.len(), 3);
+        assert!(s.pick_hammer(0));
+        assert_eq!(s.hammers.len(), 1);
+    }
+
+    #[test]
+    fn walkable_hub_has_immortal_training_dummy_and_tracks_dps() {
+        let mut s = CombatSandbox::new(107);
+        assert_eq!(s.state_stack.flow, RunFlow::Hub);
+        assert!(s.enemies.iter().any(|e| e.kind == EnemyKind::TrainingDummy));
+
+        let dummy_pos = s.enemies[0].pos;
+        s.player.pos = dummy_pos - Vec2::new(40.0, 0.0);
+        let _ = s.tick(FrameInput {
+            attack_pressed: true,
+            aim_dir: Vec2::X,
+            ..Default::default()
+        });
+        for _ in 0..15 {
+            let _ = s.tick(FrameInput {
+                aim_dir: Vec2::X,
+                ..Default::default()
+            });
+        }
+        assert!(s.dummy_dps > 0.0, "攻击演武坪练功木桩应实时统计 DPS");
+        assert_eq!(
+            s.enemies.iter().filter(|e| e.kind == EnemyKind::TrainingDummy).count(),
+            1,
+            "木桩应永生不被清理"
+        );
     }
 }

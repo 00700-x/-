@@ -18,6 +18,10 @@ pub enum RunFlow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Overlay {
     BoonDraft,
+    HammerDraft,
+    PomUpgrade,
+    WeaponRack,
+    HubOverview,
     HexTree,
     Dialogue,
     Pause,
