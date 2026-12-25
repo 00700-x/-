@@ -1,0 +1,167 @@
+name: Godot 4 PoC Builds (Windows & Android)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "crates/game_core/**"
+      - "crates/game_godot/**"
+      - "godot_client/**"
+      - ".github/workflows/godot-poc.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/game_core/**"
+      - "crates/game_godot/**"
+      - "godot_client/**"
+      - ".github/workflows/godot-poc.yml"
+
+env:
+  GODOT_VERSION: "4.8-stable"
+  GODOT_TPL_DIR: "4.8.stable"
+
+jobs:
+  build-rust-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build game_godot Windows DLL
+        run: cargo build --release -p game_godot
+      - name: Upload Windows GDExtension DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-godot-windows-dll
+          path: target/release/game_godot.dll
+
+  build-rust-android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Android NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Cross-compile game_godot for Android arm64-v8a
+        run: |
+          mkdir -p dist-android
+          cargo ndk -t arm64-v8a -p 24 -o dist-android build --release -p game_godot
+          ls -lh dist-android/arm64-v8a/libgame_godot.so
+          nm -D dist-android/arm64-v8a/libgame_godot.so | grep -q "gdext_rust_init"
+      - name: Upload Android GDExtension SO
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-godot-android-so
+          path: dist-android/arm64-v8a/libgame_godot.so
+
+  export-godot-packages:
+    needs: [build-rust-windows, build-rust-android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Linux game_godot SO (for headless import & smoke test)
+        run: |
+          cargo build --release -p game_godot
+          mkdir -p godot_client/bin/linux godot_client/bin/windows godot_client/bin/android/arm64-v8a
+          cp target/release/libgame_godot.so godot_client/bin/linux/libgame_godot.so
+      - name: Download Windows DLL & Android SO
+        uses: actions/download-artifact@v4
+        with:
+          name: game-godot-windows-dll
+          path: godot_client/bin/windows
+      - name: Download Android SO
+        uses: actions/download-artifact@v4
+        with:
+          name: game-godot-android-so
+          path: godot_client/bin/android/arm64-v8a
+      - name: Install Godot 4.8 Linux headless & export templates
+        run: |
+          mkdir -p /tmp/godot "$HOME/.local/share/godot/export_templates/${GODOT_TPL_DIR}"
+          curl -fsSL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/godot/godot.zip
+          unzip -q /tmp/godot/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          echo "GODOT_BIN=/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+
+          curl -fsSL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz" -o /tmp/godot/templates.tpz
+          unzip -q /tmp/godot/templates.tpz -d /tmp/godot/tpl
+          mv /tmp/godot/tpl/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_TPL_DIR}/"
+      - name: Configure Android SDK & debug keystore for Godot headless export
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+          mkdir -p "$HOME/.android" "$HOME/.config/godot"
+          keytool -genkeypair -v \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Youming Godot PoC, O=Youming, C=CN"
+
+          "$GODOT_BIN" --headless --editor --quit --path godot_client || true
+          SETTINGS_FILE="$HOME/.config/godot/editor_settings-4.8.tres"
+          if [ ! -f "$SETTINGS_FILE" ]; then
+            printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n' > "$SETTINGS_FILE"
+          fi
+          cat <<EOF >> "$SETTINGS_FILE"
+          export/android/android_sdk_path = "${SDK_ROOT}"
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/debug_keystore = "${HOME}/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+      - name: Import Godot project & run headless GDExtension smoke test
+        run: |
+          "$GODOT_BIN" --headless --path godot_client --import || true
+          test -f godot_client/.godot/extension_list.cfg
+          "$GODOT_BIN" --headless --path godot_client --script res://scripts/headless_smoke.gd
+          "$GODOT_BIN" --headless --path godot_client --quit-after 5 res://scenes/main.tscn
+      - name: Export Windows Desktop ZIP
+        run: |
+          mkdir -p godot_client/exports/windows
+          "$GODOT_BIN" --headless --path godot_client --export-release "Windows Desktop" exports/windows/youming-tingbai-godot.exe
+          ls -lh godot_client/exports/windows/
+          test -f godot_client/exports/windows/youming-tingbai-godot.exe
+          test -f godot_client/exports/windows/game_godot.dll
+          (cd godot_client/exports/windows && zip -r ../../youming-tingbai-godot-windows-x64.zip .)
+      - name: Export Android ARM64 APK & verify libgame_godot.so inside APK
+        run: |
+          mkdir -p godot_client/exports/android
+          "$GODOT_BIN" --headless --path godot_client --export-debug "Android" exports/android/youming-tingbai-godot-poc.apk
+          ls -lh godot_client/exports/android/youming-tingbai-godot-poc.apk
+          unzip -l godot_client/exports/android/youming-tingbai-godot-poc.apk | grep "lib/arm64-v8a/libgame_godot.so"
+      - name: Upload Windows Godot PoC ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: youming-tingbai-godot-windows-x64
+          path: godot_client/youming-tingbai-godot-windows-x64.zip
+      - name: Upload Android Godot PoC APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: youming-tingbai-godot-android-arm64
+          path: godot_client/exports/android/youming-tingbai-godot-poc.apk

@@ -1,0 +1,13 @@
+[package]
+name = "game_godot"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+game_core = { path = "../game_core" }
+glam.workspace = true
+ron.workspace = true
+godot = { version = "0.5.6", features = ["api-4-5"] }
