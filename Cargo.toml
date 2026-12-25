@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/game_core",
     "crates/game_app",
+    "crates/game_godot",
     "tools/data_export",
     "tools/data_validator",
 ]
