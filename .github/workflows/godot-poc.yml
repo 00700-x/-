@@ -40,16 +40,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Android NDK
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
-          fi
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "ndk;27.2.12479018"
-          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -58,8 +48,11 @@ jobs:
         run: cargo install cargo-ndk --locked
       - name: Cross-compile game_godot for Android arm64-v8a
         run: |
+          NDK_DIR="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME}}}"
+          echo "Using preinstalled Android NDK: $NDK_DIR"
           mkdir -p dist-android
-          cargo ndk -t arm64-v8a -p 24 -o dist-android build --release -p game_godot
+          ANDROID_NDK_HOME="$NDK_DIR" ANDROID_NDK_ROOT="$NDK_DIR" \
+            cargo ndk -t arm64-v8a --platform 24 -o dist-android build --release -p game_godot
           ls -lh dist-android/arm64-v8a/libgame_godot.so
           nm -D dist-android/arm64-v8a/libgame_godot.so | grep -q "gdext_rust_init"
       - name: Upload Android GDExtension SO
